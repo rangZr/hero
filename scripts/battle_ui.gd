@@ -64,8 +64,10 @@ func _ready() -> void:
 	show_battle()
 
 func _exit_tree() -> void:
-	if root_control != null and is_instance_valid(root_control):
-		root_control.free()
+	# CanvasLayer owns root_control.  Freeing it manually from _exit_tree while
+	# selection cards are queued for deletion can detach one of their Labels and
+	# leave an orphan ObjectDB instance on every quick-battle exit.  Let the
+	# parent perform the normal recursive cleanup instead.
 	root_control = null
 
 func setup(scene: Node) -> void:
@@ -140,6 +142,9 @@ func _build_hud() -> void:
 	left_box.add_child(validation_label)
 	selection_label = _label("选中 0 人", 15, Color("#f0e7bc"))
 	selection_label.visible = false
+	# Keep the legacy summary label parented even while hidden.  Leaving this
+	# dynamically created Label unattached produced one orphan on every exit.
+	left_box.add_child(selection_label)
 	hint_label = _label("左键点选/拖框 · 双击同类型全选 · Shift 加减选 · 右键地面移动/右键敌人攻击 · 中键拖视野 · 滚轮缩放", 13, Color("#afbdad"))
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left_box.add_child(hint_label)
@@ -321,7 +326,8 @@ func refresh() -> void:
 	battle_id_label.text = "会战 %s" % request.battle_id
 	var lines: Array[String] = []
 	for report in request.leadership_report():
-		lines.append("%s  %d 兵 + 1 将\n领导力 %d / %d 点" % ["我军" if report.army_id.begins_with("army_player") else "敌军", report.soldiers, report.used, report.capacity])
+		var faction_id := str(report.get("faction_id", ""))
+		lines.append("%s  %d 兵 + 1 将\n领导力 %d / %d 点" % ["我军" if faction_id == "player" else "敌军", report.soldiers, report.used, report.capacity])
 	army_label.text = "\n".join(lines)
 	var selected_count: int = battle_scene.get_selected_count()
 	selection_label.text = "选中 %d 人" % selected_count

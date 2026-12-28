@@ -32,6 +32,7 @@ func _run_menu_test() -> void:
 	await process_frame
 	_assert(menu.active_battle != null, "quick battle should create a BattleScene")
 	_assert(menu.active_battle.current_request.source == "quick_battle_setup", "BattleScene should receive quick battle request")
+	_assert(menu.active_battle.ui.army_label.text.contains("我军") and menu.active_battle.ui.army_label.text.contains("敌军"), "quick battle army labels should preserve both factions")
 	var active := menu.active_battle
 	active._on_main_menu_requested()
 	await process_frame

@@ -114,6 +114,8 @@ func _run_tests() -> void:
 	chase_combat.step(1.0 / 30.0)
 	_assert(is_equal_approx(routed_enemy.collision_radius, 0.0), "routed units should have no collision volume")
 	_assert(chase_unit.attack_target == routed_enemy and chase_unit.command_target != Vector2.INF, "right-click pursuit should advance toward a routed target")
+	chase_unit.set_player_move_waypoints([Vector2(4.0, 4.0)])
+	_assert(chase_unit.attack_target == null and not chase_unit.auto_engage and chase_unit.command_target != Vector2.INF, "direct player movement should override automatic routed-unit pursuit")
 	var routed_path_scene := BattleScene.new()
 	var routed_path_world := BattleWorld.new()
 	routed_path_world.setup(Vector2(64.0, 64.0))

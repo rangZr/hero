@@ -21,6 +21,8 @@ const BattleUnitBatchRendererScript = preload("res://scripts/battle_unit_batch_r
 const DEFAULT_FORMATION_SPACING: float = 1.25
 const FORMATION_COLLISION_GAP: float = 0.12
 const RUNTIME_COLLISION_CELL_SIZE: float = 4.0
+const FORMATION_SETTLE_SPEED: float = 12.0
+const FORMATION_SETTLE_EPSILON: float = 0.035
 
 var provider: BattleDataProvider
 var current_request: BattleRequest
@@ -510,8 +512,12 @@ func _compact_move_targets(commandable: Array, destination: Vector2) -> Array[Ve
 	var move_direction := destination - center
 	if move_direction.length_squared() > 0.001:
 		forward = move_direction.normalized()
-	var spacing := _minimum_collision_spacing(commandable)
-	var offsets := BattleFormationScript.offsets("square", commandable.size(), spacing, forward)
+	# Keep the formation the player selected for subsequent moves.  The previous
+	# implementation always regenerated a square here, which silently replaced a
+	# line, circle, or wedge after the next right-click order.
+	var spacing := maxf(_minimum_collision_spacing(commandable), active_formation_spacing)
+	var formation_id := active_formation_id if BattleFormationScript.PRESETS.has(active_formation_id) else "square"
+	var offsets := BattleFormationScript.offsets(formation_id, commandable.size(), spacing, forward)
 	var targets: Array[Vector2] = []
 	for offset in offsets:
 		targets.append(destination + offset)
@@ -559,7 +565,9 @@ func _issue_formation_move(commandable: Array, targets: Array[Vector2], destinat
 			# Move through an expanded slot before settling into the compact
 			# formation. The expanded stage keeps units from squeezing through one
 			# another while they converge.
-			unit.set_move_waypoints([expanded_targets[i], final_target])
+			# This is an explicit player order.  Clear an older attack or automatic
+			# routed-unit pursuit before assigning the new formation path.
+			unit.set_player_move_waypoints([expanded_targets[i], final_target])
 			unit.set_formation_target(final_target, current_formation_id)
 		if move_direction.length_squared() > 0.01:
 			unit.set_facing(move_direction.normalized())
@@ -1163,14 +1171,21 @@ func _settle_formation_groups() -> void:
 				break
 		if not ready:
 			continue
-		# Final formation slots were validated before movement. Once every member
-		# finishes its path, restore those exact slots together so the separation
-		# pass cannot leave a completed square permanently skewed.
+		# Final formation slots were validated before movement.  Correct the small
+		# displacement left by runtime collision separation over several passes.
+		# Writing the final slot in one frame made a moving formation visibly
+		# teleport at the end of its path.
+		var all_settled := true
 		for unit in group_units:
-			unit.position = unit.formation_target
-			unit.formation_target = Vector2.INF
-			unit.formation_group_id = -1
+			var settle_error: float = unit.position.distance_to(unit.formation_target)
+			if settle_error > FORMATION_SETTLE_EPSILON:
+				all_settled = false
+				unit.position = unit.position.move_toward(unit.formation_target, FORMATION_SETTLE_SPEED * RUNTIME_COLLISION_INTERVAL)
 			unit.z_index = int(1000 - unit.position.y * 10.0)
+		if all_settled:
+			for unit in group_units:
+				unit.formation_target = Vector2.INF
+				unit.formation_group_id = -1
 
 func get_map_size() -> Vector2:
 	return current_request.map_size if current_request else Vector2(64.0, 64.0)

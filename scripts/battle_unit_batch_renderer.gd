@@ -48,10 +48,12 @@ func _create_instance(instance_name: String, color: Color) -> MultiMeshInstance2
 
 func set_units(unit_array: Array) -> void:
 	units = unit_array
-	_set_bucket_count(player_multimesh, _count_bucket(false, false))
-	_set_bucket_count(enemy_multimesh, _count_bucket(true, false))
-	_set_bucket_count(hero_multimesh, _count_bucket(false, true))
-	_set_bucket_count(routed_multimesh, _count_routed_bucket())
+	for unit in units:
+		if unit != null and is_instance_valid(unit) and unit.has_signal("state_changed"):
+			var callback := Callable(self, "_on_unit_state_changed")
+			if not unit.is_connected("state_changed", callback):
+				unit.state_changed.connect(callback)
+	_refresh_bucket_counts()
 	force_refresh = true
 	_update_multimesh()
 	queue_redraw()
@@ -63,6 +65,21 @@ func clear_units() -> void:
 	_set_bucket_count(hero_multimesh, 0)
 	_set_bucket_count(routed_multimesh, 0)
 	force_refresh = true
+	queue_redraw()
+
+func _refresh_bucket_counts() -> void:
+	_set_bucket_count(player_multimesh, _count_bucket(false, false))
+	_set_bucket_count(enemy_multimesh, _count_bucket(true, false))
+	_set_bucket_count(hero_multimesh, _count_bucket(false, true))
+	_set_bucket_count(routed_multimesh, _count_routed_bucket())
+
+func _on_unit_state_changed(_unit: BattleUnit) -> void:
+	# State transitions are rare compared with movement, so resizing the four
+	# buckets immediately is cheaper than leaving a dead model visible for one
+	# refresh interval.
+	_refresh_bucket_counts()
+	force_refresh = false
+	_update_multimesh()
 	queue_redraw()
 
 func _set_bucket_count(multimesh: MultiMesh, count: int) -> void:
@@ -96,6 +113,7 @@ func _process(delta: float) -> void:
 	if force_refresh or refresh_timer >= REFRESH_INTERVAL:
 		refresh_timer = 0.0
 		force_refresh = false
+		_refresh_bucket_counts()
 		_update_multimesh()
 		queue_redraw()
 

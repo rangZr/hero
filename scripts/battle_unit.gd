@@ -1,6 +1,11 @@
 class_name BattleUnit
 extends Node2D
 
+## Emitted whenever a presentation-relevant state changes.  The batch renderer
+## listens to this signal so a fallen or scattered unit leaves the MultiMesh in
+## the same logic step instead of waiting for the next visual refresh tick.
+signal state_changed(unit: BattleUnit)
+
 var data: BattleUnitData
 var controllable: bool = false
 var selected: bool = false
@@ -130,10 +135,13 @@ func apply_damage(amount: float, now: float = 0.0) -> float:
 		attack_target = null
 		collision_radius = 0.0
 		selected = false
+		state_changed.emit(self)
 	queue_redraw()
 	return dealt
 
 func set_morale(value: float) -> void:
+	var previous_routed := routed
+	var previous_state := morale_state
 	ensure_collision_radius()
 	morale = clampf(value, 0.0, 100.0)
 	if morale <= 15.0 and is_combat_capable():
@@ -149,6 +157,8 @@ func set_morale(value: float) -> void:
 		morale_state = "wavering"
 	else:
 		morale_state = "steady"
+	if previous_routed != routed or previous_state != morale_state:
+		state_changed.emit(self)
 	queue_redraw()
 
 func add_morale(amount: float) -> void:
@@ -165,6 +175,7 @@ func mark_scattered() -> void:
 	attack_target = null
 	collision_radius = 0.0
 	selected = false
+	state_changed.emit(self)
 	queue_redraw()
 
 func start_regroup() -> void:
@@ -178,12 +189,16 @@ func start_regroup() -> void:
 	formation_target = Vector2.INF
 	formation_group_id = -1
 	movement_waypoints.clear()
+	state_changed.emit(self)
 	queue_redraw()
 
 func finish_regroup() -> void:
+	var previous_state := morale_state
 	ensure_collision_radius()
 	regrouping = false
 	morale_state = "steady"
+	if previous_state != morale_state:
+		state_changed.emit(self)
 	queue_redraw()
 
 func clear_command() -> void:
@@ -229,6 +244,16 @@ func set_move_waypoints(points: Array[Vector2], instant: bool = false) -> void:
 		command_target = movement_waypoints[0] if not movement_waypoints.is_empty() else Vector2.INF
 	z_index = int(1000 - position.y * 10.0)
 	queue_redraw()
+
+## A player-issued move always supersedes a previous attack or automatic
+## pursuit order.  Attack orders use set_move_waypoints() directly so their
+## target remains attached while they approach the enemy.
+func set_player_move_waypoints(points: Array[Vector2], instant: bool = false) -> void:
+	if not is_commandable():
+		return
+	attack_target = null
+	auto_engage = false
+	set_move_waypoints(points, instant)
 
 func clear_move_waypoints() -> void:
 	movement_waypoints.clear()
@@ -339,14 +364,10 @@ func _process(delta: float) -> void:
 			queue_redraw()
 
 func _draw() -> void:
-	if data == null:
+	if data == null or fallen or scattered:
 		return
 	var body_color := faction_color
-	if fallen:
-		body_color = Color("#464b46")
-	elif scattered:
-		body_color = Color("#3a3c3a")
-	elif routed:
+	if routed:
 		body_color = Color("#9aa0a6")
 	elif morale_state == "wavering":
 		body_color = body_color.lightened(0.15)

@@ -31,15 +31,12 @@ func _run_scene_test() -> void:
 	var average_ms := elapsed_ms / 60.0
 	var routed_unit: BattleUnit = scene.units[0]
 	routed_unit.set_morale(10.0)
-	scene.unit_batch_renderer.set_units(scene.units)
 	_assert(scene.unit_batch_renderer.routed_multimesh.visible_instance_count == 1, "routed unit should use the gray batch model")
 	routed_unit.apply_damage(routed_unit.max_health, 0.0)
-	scene.unit_batch_renderer.set_units(scene.units)
 	_assert(scene.unit_batch_renderer.routed_multimesh.visible_instance_count == 0, "fallen unit should be removed from the routed model bucket")
 	_assert(scene.unit_batch_renderer.player_multimesh.visible_instance_count == 149, "fallen unit should be removed from the player model bucket")
 	var scattered_unit: BattleUnit = scene.units[1]
 	scattered_unit.mark_scattered()
-	scene.unit_batch_renderer.set_units(scene.units)
 	_assert(scene.unit_batch_renderer.player_multimesh.visible_instance_count == 148, "scattered unit should be removed from the player model bucket")
 	print("B06_SCENE_PERF_PASS units=%d frames=60 total_ms=%.2f avg_frame_ms=%.3f" % [scene.units.size(), elapsed_ms, average_ms])
 	scene.free()

@@ -74,6 +74,7 @@ func leadership_report() -> Array[Dictionary]:
 	for army in armies:
 		report.append({
 			"army_id": army.army_id,
+			"faction_id": army.faction_id,
 			"used": army.leadership_used(),
 			"capacity": army.hero.effective_leadership() if army.hero else 0,
 			"soldiers": army.soldier_count(),
