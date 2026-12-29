@@ -11,13 +11,39 @@ var ap: int = DAILY_AP
 
 
 static func starting_at(start: Vector2i) -> StrategyArmyData:
+	return _sample(start, "player", "player", "army_player_campaign_001", "hero_campaign_001",
+		"王旗骑士", "campaign_soldier_")
+
+
+static func enemy_at(start: Vector2i) -> StrategyArmyData:
+	return _sample(start, "enemy", "enemy_ai", "army_enemy_campaign_001", "hero_enemy_campaign_001",
+		"敌方旗将", "enemy_campaign_soldier_")
+
+
+static func _sample(start: Vector2i, faction: String, mode: String, army_id: String,
+		hero_id: String, hero_name: String, prefix: String) -> StrategyArmyData:
 	var army := StrategyArmyData.new()
 	army.cell = start
-	var hero := BattleHeroData.new("hero_campaign_001", "王旗骑士", "player")
-	army.roster = BattleArmyData.new("army_player_campaign_001", "player", "player", hero)
+	var hero := BattleHeroData.new(hero_id, hero_name, faction)
+	army.roster = BattleArmyData.new(army_id, faction, mode, hero)
 	for index in range(1, 25):
-		army.roster.units.append(BattleUnitData.new("campaign_soldier_%04d" % index, "militia", "player"))
+		army.roster.units.append(BattleUnitData.new(prefix + "%04d" % index, "militia", faction))
 	return army
+
+
+## 先核对各军内部名单，再检查跨军重号。英雄和普通士兵共用人员编号空间。
+func distinct_from(other: StrategyArmyData) -> bool:
+	if not valid_roster() or other == null or not other.valid_roster() or roster.army_id == other.roster.army_id:
+		return false
+	var ids := {roster.hero.hero_id: true}
+	for unit in roster.units:
+		ids[unit.unit_id] = true
+	if ids.has(other.roster.hero.hero_id):
+		return false
+	for unit in other.roster.units:
+		if ids.has(unit.unit_id):
+			return false
+	return true
 
 
 func valid_roster() -> bool:

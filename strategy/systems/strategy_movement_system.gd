@@ -2,7 +2,9 @@ class_name StrategyMovementSystem
 extends RefCounted
 
 ## 路线不含起点。军团数据只记已落地的整格，插值进度始终可丢弃。
-enum State { IDLE, PREVIEW, MARCHING, PAUSED }
+signal contact_reached(order: StrategyEncounterSystem)
+
+enum State { IDLE, PREVIEW, MARCHING, PAUSED, CONTACT }
 const STEP_COST := 1
 const NO_CELL := StrategyGrid.NONE
 
@@ -10,6 +12,8 @@ var grid: StrategyGrid
 var bounds: Rect2i:
 	get: return grid.bounds
 var army: StrategyArmyData
+var opponent: StrategyArmyData
+var encounter: StrategyEncounterSystem
 var route: Array[Vector2i] = []
 var state := State.IDLE
 var fraction := 0.0
@@ -23,7 +27,46 @@ func _init(size: Vector2i, data: StrategyArmyData, duration: float = 0.18,
 	seconds_per_step = maxf(0.01, duration)
 
 
+func set_opponent(other: StrategyArmyData) -> bool:
+	if other != null and (not bounds.has_point(other.cell) or grid.blocked.has(other.cell) \
+			or other.cell == army.cell or not army.distinct_from(other)):
+		return false
+	opponent = other
+	revalidate()
+	return true
+
+
+## 暂停和预览期间目标也可能失效。占格改变时替换网格，同时使可达范围缓存失效。
+func revalidate() -> bool:
+	var invalid := encounter != null and not encounter.valid_target(army, opponent)
+	var changed := not grid.occupied.is_empty() if opponent == null else not grid.occupied.has(opponent.cell)
+	if changed:
+		var cells: Array[Vector2i] = []
+		if opponent != null:
+			cells.append(opponent.cell)
+			invalid = invalid or route.has(opponent.cell)
+		grid = StrategyGrid.new(bounds.size, grid.blocked.keys(), cells)
+	if invalid:
+		cancel()
+	return changed or invalid
+
+
+func preview_encounter() -> bool:
+	if state == State.CONTACT:
+		return false
+	cancel()
+	revalidate()
+	encounter = StrategyEncounterSystem.plan(grid, army, opponent)
+	if encounter == null:
+		return false
+	route = grid.shortest_path(army.cell, encounter.contact_cell)
+	state = State.PREVIEW
+	return true
+
+
 func destination() -> Vector2i:
+	if encounter != null:
+		return encounter.contact_cell
 	return NO_CELL if route.is_empty() else route.back()
 
 
@@ -41,7 +84,10 @@ func today_end() -> Vector2i:
 
 
 func preview(target: Vector2i) -> bool:
+	if state == State.CONTACT:
+		return false
 	cancel()
+	revalidate()
 	route = grid.shortest_path(army.cell, target)
 	if route.is_empty():
 		return false
@@ -50,12 +96,16 @@ func preview(target: Vector2i) -> bool:
 
 
 func _valid_step() -> bool:
-	return grid.walkable(route[0]) and army.cell.distance_squared_to(route[0]) == 1
+	return (encounter == null or encounter.valid_target(army, opponent)) \
+		and grid.walkable(route[0]) and army.cell.distance_squared_to(route[0]) == 1
 
 
 func confirm() -> bool:
-	if state not in [State.PREVIEW, State.PAUSED] or route.is_empty():
+	revalidate()
+	if state not in [State.PREVIEW, State.PAUSED]:
 		return false
+	if route.is_empty():
+		return _contact()
 	if not _valid_step():
 		cancel()
 		return false
@@ -66,17 +116,29 @@ func confirm() -> bool:
 	return true
 
 
+func _contact() -> bool:
+	if encounter == null or not encounter.can_contact(army, opponent):
+		cancel()
+		return false
+	fraction = 0.0
+	state = State.CONTACT
+	contact_reached.emit(encounter)
+	return true
+
+
 func pause() -> void:
 	fraction = 0.0
-	state = State.PAUSED if not route.is_empty() else State.IDLE
+	state = State.PAUSED if encounter != null or not route.is_empty() else State.IDLE
 
 
 func cancel() -> void:
+	encounter = null
 	route.clear()
 	pause()
 
 
 func advance(delta: float) -> void:
+	revalidate()
 	if state != State.MARCHING:
 		return
 	fraction += maxf(0.0, delta) / seconds_per_step
@@ -89,9 +151,14 @@ func advance(delta: float) -> void:
 			return
 		if fraction < 1.0:
 			return
+		if encounter != null:
+			encounter.previous_cell = army.cell
 		army.cell = route.pop_front()
 		army.ap -= STEP_COST
 		fraction -= 1.0
+		if route.is_empty() and encounter != null:
+			_contact()
+			return
 		if route.is_empty() or army.ap < STEP_COST:
 			pause()
 			return

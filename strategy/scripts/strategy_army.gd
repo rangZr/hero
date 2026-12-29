@@ -16,7 +16,10 @@ const BAY := Color("#944b2d")
 const CHESTNUT := Color("#d18044")
 const DARK := Color("#48282a")
 const BADGE_SIZE := Vector2(82, 25)
+const ENEMY_COLORS := {NAVY: Color("#671a27"), BLUE: Color("#c12733"), SILK: Color("#ff7662")}
 
+@export var hostile := false
+var badge_side := 0
 var _selected := false
 var _moving := false
 var _facing := 1.0
@@ -26,10 +29,11 @@ var _stride := 0.0
 var _elapsed := 0.0
 
 
-func sync(is_selected: bool, moving: bool, direction: Vector2, camera_zoom: float) -> void:
+func sync(is_selected: bool, moving: bool, direction: Vector2, camera_zoom: float, side: int = 0) -> void:
 	var facing := _facing if is_zero_approx(direction.x) else signf(direction.x)
-	if _selected == is_selected and _moving == moving and _facing == facing and _zoom == camera_zoom:
+	if _selected == is_selected and _moving == moving and _facing == facing and _zoom == camera_zoom and badge_side == side:
 		return
+	badge_side = side
 	_selected = is_selected
 	_moving = moving
 	_facing = facing
@@ -39,7 +43,9 @@ func sync(is_selected: bool, moving: bool, direction: Vector2, camera_zoom: floa
 	queue_redraw()
 
 
-func hit(local_point: Vector2) -> bool:
+func hit(offset: Vector2) -> bool:
+	# 偏移以地图像素为单位。相邻军团缩小时，命中范围与实际模型一起变化。
+	var local_point := offset / scale
 	var p := Vector2(local_point.x * _facing, local_point.y)
 	return (p / Vector2(44, 20)).length_squared() <= 1.0 \
 		or Rect2(-35, -51, 72, 50).has_point(p) \
@@ -149,8 +155,12 @@ func _standard() -> void:
 	_poly([-49,-109+wave, -55,-110+wave, -50,-97+wave, -54,-83+wave, -48,-83+wave, -45,-98+wave], NAVY)
 	_poly([-42,-109+wave, -31,-112, -35,-106, -44,-97+wave], SILK)
 	_poly([-25,-112, -19,-111, -19,-85, -23,-86], NAVY)
-	# 袍服与军旗共用的三尖王冠。
 	var crest_y := -98.0 + wave * 0.45
+	if hostile:
+		# 敌旗使用白色菱纹，缩小时也可按图案区分。
+		_poly([-36,crest_y-10, -27,crest_y, -36,crest_y+10, -45,crest_y], WHITE, INK)
+		_poly([-36,crest_y-5, -32,crest_y, -36,crest_y+5, -40,crest_y], NAVY)
+		return
 	_poly([-44,crest_y-3, -39,crest_y, -35,crest_y-7, -31,crest_y, -26,crest_y-3, -29,crest_y+4, -41,crest_y+4], GOLD, BRASS, 1)
 	_line([-41,crest_y+6, -29,crest_y+6], LIGHT, 2)
 	draw_circle(Vector2(-35, crest_y-7), 1.5, LIGHT)
@@ -196,16 +206,21 @@ func _rider() -> void:
 
 func _badge_rect() -> Rect2:
 	var size := BADGE_SIZE / minf(_zoom, 1.0)
+	if badge_side != 0:
+		var gap := clampf((1.0 - scale.x) * 100, 12, 62) + 4.0 / minf(_zoom, 1.0)
+		return Rect2(Vector2(gap if badge_side > 0 else -gap - size.x, -131 - size.y), size)
 	return Rect2(Vector2(-8 if _facing > 0 else 8 - size.x, -94 - size.y), size)
 
 
 func _badge() -> void:
 	var rect := _badge_rect()
 	draw_set_transform(rect.position, 0, Vector2.ONE / minf(_zoom, 1.0))
-	_poly([0,5, 5,0, 77,0, 82,5, 82,20, 77,25, 5,25, 0,20], Color("#101f36f5"), GOLD)
+	var background := Color("#631c25f5") if hostile else Color("#101f36f5")
+	_poly([0,5, 5,0, 77,0, 82,5, 82,20, 77,25, 5,25, 0,20], background, GOLD)
 	var font := ThemeDB.fallback_font
 	var baseline := (BADGE_SIZE.y - font.get_height(16)) * 0.5 + font.get_ascent(16)
-	draw_string(font, Vector2(0,baseline), "鎏顶王国", HORIZONTAL_ALIGNMENT_CENTER, BADGE_SIZE.x, 16, LIGHT)
+	draw_string(font, Vector2(0,baseline), "敌方军团" if hostile else "鎏顶王国",
+		HORIZONTAL_ALIGNMENT_CENTER, BADGE_SIZE.x, 16, WHITE if hostile else LIGHT)
 
 
 func _points(coords: Array) -> PackedVector2Array:
@@ -217,11 +232,11 @@ func _points(coords: Array) -> PackedVector2Array:
 
 func _poly(coords: Array, fill: Color, edge := Color.TRANSPARENT, width := 1.5) -> void:
 	var points := _points(coords)
-	draw_colored_polygon(points, fill)
+	draw_colored_polygon(points, ENEMY_COLORS.get(fill, fill) if hostile else fill)
 	if edge.a > 0.0:
 		points.append(points[0])
 		draw_polyline(points, edge, width, true)
 
 
 func _line(coords: Array, color: Color, width: float) -> void:
-	draw_polyline(_points(coords), color, width, true)
+	draw_polyline(_points(coords), ENEMY_COLORS.get(color, color) if hostile else color, width, true)

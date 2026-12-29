@@ -48,9 +48,16 @@ func _draw() -> void:
 		draw_multiline(_outline, LATER, 2.0, true)
 	if movement.bounds.has_point(hover) and hover != movement.army.cell:
 		var tile := Rect2(Vector2(hover) * CELL, CELL).grow(-3)
-		var blocked := movement.grid.blocked.has(hover)
+		var blocked := not movement.grid.walkable(hover)
 		draw_rect(tile, Color("#cf3b285c") if blocked else Color("#fff6bd24"))
 		draw_rect(tile, Color("#ff9874") if blocked else LATER, false, 2.5)
+	if movement.encounter != null:
+		var target := movement.encounter.target_cell
+		var enemy_rect := Rect2(Vector2(target) * CELL, CELL).grow(-3.0)
+		draw_rect(enemy_rect, Color("#cd372a42"))
+		draw_rect(enemy_rect, Color("#ff8a70"), false, 3.5)
+		if movement.route.is_empty():
+			draw_rect(Rect2(Vector2(movement.army.cell) * CELL, CELL).grow(-3.0), GOLD, false, 2.5)
 	if movement.route.is_empty():
 		return
 	var from := center(movement.army.cell)

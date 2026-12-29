@@ -22,13 +22,13 @@ func setup(extent: Vector2, focus: Vector2, scale_factor: float) -> void:
 
 func focus_on(point: Vector2) -> void:
 	var half := get_viewport_rect().size * 0.5 / zoom.x
-	# 允许边界格进入可操作区域，缩到全图时沿该轴居中。
+	# 允许边界格进入可操作区域。整张地图可见时仍为上下操作栏留出空间。
 	var margin := (half * Vector2(0.48, 0.43)).min(Vector2(384, 384)).min(map_pixels * 0.5)
 	if zoom.x < 1.0 and half.x * 2.0 >= map_pixels.x:
 		margin.x = map_pixels.x * 0.5
 	# 保留底部命令栏的空间，末行被遮挡时仍能拖进可点击区域。
 	if zoom.y < 1.0 and (get_viewport_rect().size.y - HUD_CLEARANCE * 2) >= map_pixels.y * zoom.y:
-		margin.y = map_pixels.y * 0.5
+		margin.y = maxf(margin.y, map_pixels.y - half.y + HUD_CLEARANCE / zoom.y)
 	position = point.clamp(margin, map_pixels - margin)
 	force_update_scroll()
 

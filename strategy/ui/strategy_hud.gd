@@ -71,12 +71,19 @@ func notify(text: String) -> void:
 	notice_timer.start(2.4)
 
 
-func show_hover(cell: Vector2i, blocked: bool = false) -> void:
+func dismiss_notice() -> void:
+	notice_timer.stop()
+	message.get_parent().get_parent().hide()
+
+
+func show_hover(cell: Vector2i, blocked: bool = false, occupied: bool = false) -> void:
 	hover_label.visible = cell != StrategyMovementSystem.NO_CELL
 	hover_label.text = "指向 " + _coords(cell) if hover_label.visible else ""
-	if blocked:
+	if occupied:
+		hover_label.text += "  敌军 · 右键接近"
+	elif blocked:
 		hover_label.text += "  岩壁 · 不可通行"
-	hover_label.add_theme_color_override("font_color", Color("#ffa78c") if blocked else Color("#bed5c2"))
+	hover_label.add_theme_color_override("font_color", Color("#ffa78c") if blocked or occupied else Color("#bed5c2"))
 	location.get_parent().get_parent().reset_size()
 
 
@@ -95,15 +102,28 @@ func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void
 	points.text = "行动力     %d / %d" % [army.ap, army.DAILY_AP]
 	gauge.value = army.ap
 	var moving := march.state == StrategyMovementSystem.State.MARCHING
-	var plan := not march.route.is_empty() and selected
+	var contact := march.state == StrategyMovementSystem.State.CONTACT
+	var approaching := march.encounter != null
+	var plan := contact or (selected and (approaching or not march.route.is_empty()))
 	cancel_button.visible = plan
-	cancel_button.text = "停止行军" if moving else "取消"
-	action_button.visible = plan and not moving and army.ap > 0
+	cancel_button.text = "取消接敌" if approaching else ("停止行军" if moving else "取消")
+	action_button.visible = plan and not contact and not moving and (army.ap > 0 or march.cost() == 0)
 	action_button.text = "确认行军" if march.state == StrategyMovementSystem.State.PREVIEW else "继续行军"
-	if not selected:
+	if contact:
+		hint.text = "已接敌    我军 %s    敌军 %s    %s" % [_coords(march.encounter.contact_cell),
+			_coords(march.encounter.target_cell), "开战另需 %d 点" % StrategyEncounterSystem.BATTLE_COST \
+			if army.ap >= StrategyEncounterSystem.BATTLE_COST else "行动力不足，次日需重新确认"]
+	elif not selected:
 		hint.text = "左键选中军团，或按空格定位"
+	elif approaching:
+		action_button.text = "继续接近" if march.state == StrategyMovementSystem.State.PAUSED and march.cost() > 0 else "确认接敌"
+		hint.text = "接近 %s    行军 %d 点，开战另需 %d 点    今日止于 %s" % [
+			_coords(march.encounter.contact_cell), march.cost(), StrategyEncounterSystem.BATTLE_COST, _coords(march.today_end())]
+		if army.ap == 0 and march.cost() > 0:
+			hint.text += "    请结束一日"
 	elif not plan:
-		hint.text = "右键预览路线     中键拖动     滚轮缩放     空格定位" if army.ap > 0 else "今日行动力已用尽，结束一日后可继续行军"
+		var tip := "右键地面预览路线     右键敌军接近" if march.opponent != null else "右键预览路线"
+		hint.text = tip + "     中键拖动     滚轮缩放     空格定位" if army.ap > 0 else "今日行动力已用尽，结束一日后可继续行军"
 	else:
 		var prefix := "行动力已用尽" if army.ap == 0 else ("行军中" if moving else "路线")
 		hint.text = "%s    目标 %s    %s %d 点    今日止于 %s" % [prefix, _coords(march.destination()),

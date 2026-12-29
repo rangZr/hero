@@ -7,18 +7,23 @@ const NONE := Vector2i(-1, -1)
 
 var bounds: Rect2i
 var blocked: Dictionary[Vector2i, bool] = {}
+## 只登记本次寻路者以外的军团。动态占格不属于岩壁，不写入 blocked_cells。
+var occupied: Dictionary[Vector2i, bool] = {}
 
 
-func _init(size: Vector2i, obstacles: Array[Vector2i] = []) -> void:
+func _init(size: Vector2i, obstacles: Array[Vector2i] = [], occupied_cells: Array[Vector2i] = []) -> void:
 	bounds = Rect2i(Vector2i.ZERO, size)
 	for cell in obstacles:
 		if bounds.has_point(cell):
 			blocked[cell] = true
 	blocked.make_read_only()
+	for cell in occupied_cells:
+		occupied[cell] = true
+	occupied.make_read_only()
 
 
 func walkable(cell: Vector2i) -> bool:
-	return bounds.has_point(cell) and not blocked.has(cell)
+	return bounds.has_point(cell) and not blocked.has(cell) and not occupied.has(cell)
 
 
 func shortest_path(origin: Vector2i, target: Vector2i) -> Array[Vector2i]:

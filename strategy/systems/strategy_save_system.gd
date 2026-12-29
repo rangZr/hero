@@ -5,7 +5,7 @@ extends RefCounted
 const SLOT := "user://strategy_s01.json"
 const MANUAL := 0
 const WEEKLY_SLOTS := 3
-const VERSION := 2
+const VERSION := 3
 const MAX_SIDE := 256
 
 var path: String
@@ -50,25 +50,40 @@ func _write(destination: String, movement: StrategyMovementSystem, day: int,
 		selected: bool, camera_center: Vector2, zoom: float) -> bool:
 	error = ""
 	var army := movement.army
-	if not army.valid_roster():
+	var enemy := movement.opponent
+	if not army.valid_roster() or army.roster.faction_id != "player" or army.roster.control_mode != "player":
 		error = "军团名单无效"
 		return false
-	var roster := army.roster
-	var units: Array = []
-	for soldier in roster.units:
-		units.append({"unit_id": soldier.unit_id, "unit_type_id": soldier.unit_type_id})
+	if enemy != null and (not army.distinct_from(enemy) or enemy.roster.faction_id != "enemy" \
+			or enemy.roster.control_mode != "enemy_ai"):
+		error = "敌军名单或双方编号无效"
+		return false
 	var obstacles: Array = []
 	for cell in movement.grid.blocked:
 		obstacles.append(_pair(cell))
-	var snapshot := {
+	var snapshot := _army_snapshot(army)
+	snapshot.merge({
 		"version": VERSION, "map_size": _pair(movement.bounds.size), "day": day,
 		"blocked_cells": obstacles,
-		"army_id": roster.army_id, "hero_id": roster.hero.hero_id, "hero_name": roster.hero.display_name,
-		"units": units, "cell": _pair(army.cell), "ap": army.ap,
-		"target": null if movement.route.is_empty() else _pair(movement.destination()),
+		"enemy": _army_snapshot(enemy) if enemy != null else null,
+		"encounter": null,
+		"target": null if movement.destination() == StrategyGrid.NONE else _pair(movement.destination()),
 		"preview": movement.state == StrategyMovementSystem.State.PREVIEW,
 		"selected": selected, "camera": [camera_center.x, camera_center.y, zoom],
-	}
+	})
+	var order := movement.encounter
+	if order != null:
+		if not order.valid_target(army, enemy):
+			error = "接敌目标已失效"
+			return false
+		snapshot.encounter = {
+			"state": "contact" if movement.state == StrategyMovementSystem.State.CONTACT else "approach",
+			"attacker_id": order.attacker_id, "defender_id": order.defender_id,
+			"origin": _pair(order.origin), "origin_ap": order.origin_ap,
+			"contact_cell": _pair(order.contact_cell), "target_cell": _pair(order.target_cell),
+			"previous_cell": _pair(order.previous_cell),
+			"attacker_ap": army.ap, "defender_ap": enemy.ap,
+		}
 	var temp := destination + ".tmp"
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
@@ -88,6 +103,17 @@ func _write(destination: String, movement: StrategyMovementSystem, day: int,
 		error = "无法替换存档"
 		return false
 	return true
+
+
+static func _army_snapshot(army: StrategyArmyData) -> Dictionary:
+	var roster := army.roster
+	var units: Array = []
+	for soldier in roster.units:
+		units.append({"unit_id": soldier.unit_id, "unit_type_id": soldier.unit_type_id})
+	return {
+		"army_id": roster.army_id, "hero_id": roster.hero.hero_id, "hero_name": roster.hero.display_name,
+		"units": units, "cell": _pair(army.cell), "ap": army.ap,
+	}
 
 
 func load_game(index: int = MANUAL) -> Dictionary:
@@ -129,13 +155,7 @@ func _read(source: String) -> Dictionary:
 			if not _point(raw, 0, MAX_SIDE) or not bounds.has_point(_cell(raw)):
 				return {}
 			obstacles.append(_cell(raw))
-	var grid := StrategyGrid.new(size, obstacles)
-	if not _point(data.get("cell"), 0, MAX_SIDE) or not bounds.has_point(_cell(data.cell)):
-		return {}
-	if grid.blocked.size() != obstacles.size() or not grid.walkable(_cell(data.cell)):
-		error = "存档地形重复或军团位置不可通行"
-		return {}
-	if not _integer(data.get("ap"), 0, StrategyArmyData.DAILY_AP):
+	if data.version >= 3 and (not data.has("enemy") or not data.has("encounter")):
 		return {}
 	if not data.get("selected") is bool or not data.get("preview") is bool or not data.has("target"):
 		return {}
@@ -147,41 +167,113 @@ func _read(source: String) -> Dictionary:
 			return {}
 	if camera[2] <= 0:
 		return {}
-	if not _text(data.get("army_id")) or not _text(data.get("hero_id")) or not _text(data.get("hero_name")):
-		return {}
-	var army := StrategyArmyData.new()
-	army.cell = _cell(data.cell)
-	army.ap = int(data.ap)
-	var hero := BattleHeroData.new(data.hero_id, data.hero_name, "player")
-	army.roster = BattleArmyData.new(data.army_id, "player", "player", hero)
-	if not data.get("units") is Array:
-		return {}
-	for raw in data.units:
-		if not raw is Dictionary or not _text(raw.get("unit_id")) or not _text(raw.get("unit_type_id")):
-			return {}
-		if raw.has("is_hero") or raw.has("hero_id"):
-			return {}
-		army.roster.units.append(BattleUnitData.new(raw.unit_id, raw.unit_type_id, "player"))
-	if not army.valid_roster():
+	# 在独立对象上重建并校验。全部成功后才允许场景替换旧地图。
+	var army := _read_army(data, "player", "player")
+	if army == null:
 		error = "军团编号、兵种或领导力无效"
 		return {}
-	var target := StrategyMovementSystem.NO_CELL
+	var movement := StrategyMovementSystem.new(size, army, 0.18, obstacles)
+	if movement.grid.blocked.size() != obstacles.size() or not movement.grid.walkable(army.cell):
+		error = "存档地形重复或军团位置不可通行"
+		return {}
+	# 旧存档保持原图，不在玩家或待续路线之上凭空生成敌军。
+	if data.version >= 3 and data.enemy != null:
+		if not data.enemy is Dictionary:
+			return {}
+		var enemy := _read_army(data.enemy, "enemy", "enemy_ai")
+		if enemy == null or not movement.set_opponent(enemy):
+			error = "敌军位置、名单或双方编号无效"
+			return {}
+	var target := StrategyGrid.NONE
 	if data.target != null:
 		if not _point(data.target, 0, MAX_SIDE):
 			return {}
 		target = _cell(data.target)
-		if grid.shortest_path(army.cell, target).is_empty():
+	if data.version >= 3 and data.encounter != null:
+		if not data.encounter is Dictionary or not _restore_encounter(movement, data.encounter, target, data.preview):
+			error = "接敌记录与军团、位置或行动力不符"
+			return {}
+	elif target != StrategyGrid.NONE:
+		if not movement.preview(target):
 			error = "存档中的目的地不可到达"
 			return {}
+		if not data.preview:
+			movement.pause()
 	elif data.preview:
 		return {}
 	error = ""
 	return {
 		"size": size, "army": army, "day": int(data.day), "target": target,
-		"blocked_cells": obstacles,
+		"blocked_cells": obstacles, "movement": movement,
 		"preview": data.preview, "selected": data.selected,
 		"center": Vector2(camera[0], camera[1]), "zoom": float(camera[2]),
 	}
+
+
+static func _read_army(data: Dictionary, faction: String, mode: String) -> StrategyArmyData:
+	if not _text(data.get("army_id")) or not _text(data.get("hero_id")) or not _text(data.get("hero_name")):
+		return null
+	if not _point(data.get("cell"), 0, MAX_SIDE) or not _integer(data.get("ap"), 0, StrategyArmyData.DAILY_AP):
+		return null
+	var army := StrategyArmyData.new()
+	army.cell = _cell(data.cell)
+	army.ap = int(data.ap)
+	var hero := BattleHeroData.new(data.hero_id, data.hero_name, faction)
+	army.roster = BattleArmyData.new(data.army_id, faction, mode, hero)
+	if not data.get("units") is Array:
+		return null
+	for raw in data.units:
+		if not raw is Dictionary or not _text(raw.get("unit_id")) or not _text(raw.get("unit_type_id")):
+			return null
+		if raw.has("is_hero") or raw.has("hero_id"):
+			return null
+		army.roster.units.append(BattleUnitData.new(raw.unit_id, raw.unit_type_id, faction))
+	return army if army.valid_roster() else null
+
+
+static func _restore_encounter(move: StrategyMovementSystem, raw: Dictionary,
+		target: Vector2i, preview: bool) -> bool:
+	if raw.get("state") not in ["approach", "contact"] or not move.preview_encounter():
+		return false
+	var order := move.encounter
+	if not _text(raw.get("attacker_id")) or not _text(raw.get("defender_id")) \
+			or raw.attacker_id != order.attacker_id or raw.defender_id != order.defender_id:
+		return false
+	for key in ["origin_ap", "attacker_ap", "defender_ap"]:
+		if not _integer(raw.get(key), 0, StrategyArmyData.DAILY_AP):
+			return false
+	if raw.attacker_ap != move.army.ap or raw.defender_ap != move.opponent.ap:
+		return false
+	for key in ["origin", "contact_cell", "target_cell", "previous_cell"]:
+		if not _point(raw.get(key), 0, MAX_SIDE):
+			return false
+	if _cell(raw.target_cell) != order.target_cell or _cell(raw.contact_cell) != order.contact_cell \
+			or target != order.contact_cell:
+		return false
+	order.origin = _cell(raw.origin)
+	order.origin_ap = int(raw.origin_ap)
+	order.previous_cell = _cell(raw.previous_cell)
+	# 校验原命令的接触格与已走前缀，避免读档时改道、跳格或伪造来路。
+	if not move.grid.walkable(order.origin) \
+			or StrategyEncounterSystem.nearest_contact(move.grid, order.origin, order.target_cell) != target:
+		return false
+	var path := move.grid.shortest_path(order.origin, target)
+	var walked := path.size() - move.route.size()
+	if walked < 0 or (order.origin if walked == 0 else path[walked - 1]) != move.army.cell:
+		return false
+	if (order.origin if walked < 2 else path[walked - 2]) != order.previous_cell:
+		return false
+	if raw.state == "contact":
+		if preview or not order.can_contact(move.army, move.opponent):
+			return false
+		# 直接恢复锁定状态，不调用 confirm，不重复发出到达信号。
+		move.state = StrategyMovementSystem.State.CONTACT
+	elif preview:
+		if walked != 0 or order.origin_ap != move.army.ap:
+			return false
+	else:
+		move.pause()
+	return true
 
 
 static func _integer(value: Variant, low: int, high: int) -> bool:
