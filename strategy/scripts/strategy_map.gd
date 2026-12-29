@@ -1,17 +1,20 @@
 class_name StrategyMap
 extends Node2D
 
+const CAMPAIGN_BATTLE := preload("res://strategy/scenes/strategy_battle.tscn")
+
 @export var map_size := Vector2i(40, 24)
 @export var start_cell := Vector2i(4, 10)
 @export var enemy_start_cell := Vector2i(14, 10)
 @export var blocked_cells: Array[Vector2i] = []
 @export_range(0.06, 1.0, 0.01) var seconds_per_step := 0.18
 
-@onready var meadow: StrategyMeadow = $Meadow
-@onready var terrain: StrategyTerrain = $Terrain
-@onready var route: StrategyRoute = $Route
-@onready var token: StrategyArmy = $Army
-@onready var enemy_token: StrategyArmy = $Enemy
+@onready var world: Node2D = $World
+@onready var meadow: StrategyMeadow = $World/Meadow
+@onready var terrain: StrategyTerrain = $World/Terrain
+@onready var route: StrategyRoute = $World/Route
+@onready var token: StrategyArmy = $World/Army
+@onready var enemy_token: StrategyArmy = $World/Enemy
 @onready var camera: StrategyCamera = $Camera
 @onready var hud: StrategyHUD = $HUD
 
@@ -21,6 +24,11 @@ var saves := StrategySaveSystem.new()
 var restore_on_start := false
 var restore_slot := StrategySaveSystem.MANUAL
 var selected := true
+var prebattle: StrategyPrebattlePanel
+var battle: StrategyBattleSession
+var checkpoint: StrategyBattleAdapter
+var pending_result: BattleResult
+var _return_frame := -1
 
 
 func _ready() -> void:
@@ -64,7 +72,8 @@ func _setup(march: StrategyMovementSystem, focus: Vector2, zoom: float) -> void:
 
 
 func _resize() -> void:
-	camera.focus_on(camera.position)
+	if camera.enabled:
+		camera.focus_on(camera.position)
 
 
 func _process(delta: float) -> void:
@@ -90,8 +99,12 @@ func _process(delta: float) -> void:
 
 
 func set_enemy(other: StrategyArmyData) -> bool:
-	if not movement.set_opponent(other):
+	if battle != null or pending_result != null or not movement.set_opponent(other):
 		return false
+	if prebattle != null:
+		_close_prebattle()
+		movement.cancel()
+		checkpoint = null
 	_target_changed()
 	return true
 
@@ -105,7 +118,117 @@ func _target_changed() -> void:
 
 func _on_contact(_order_data: StrategyEncounterSystem) -> void:
 	selected = true
+	# 到达信号在本帧镜头更新前发出。先对齐终点，安全点才会保留最后一格的镜头。
+	if camera.following:
+		camera.focus_on(StrategyRoute.center(movement.army.cell))
 	hud.notify("接敌成功" if movement.army.ap >= StrategyEncounterSystem.BATTLE_COST else "已接敌 · 今日行动力不足以开战")
+	_show_prebattle()
+
+
+func _show_prebattle() -> void:
+	if checkpoint != null:
+		return
+	checkpoint = StrategyBattleAdapter.capture(movement, turns.day, camera.position, camera.zoom.x, selected)
+	if checkpoint == null:
+		movement.cancel()
+		hud.notify("接敌位置或名单无效，请重新选择")
+		return
+	# 只停地图子树。弹窗和战役战场分别有自己的处理模式，不暂停整个 SceneTree。
+	camera.dragging = false
+	process_mode = Node.PROCESS_MODE_DISABLED
+	hud.hide()
+	prebattle = StrategyPrebattlePanel.new()
+	prebattle.back_requested.connect(_command.bind("cancel"))
+	prebattle.deploy_requested.connect(_deploy)
+	prebattle.save_requested.connect(_command.bind("save"))
+	prebattle.end_day_requested.connect(_command.bind("end_day"))
+	add_child(prebattle)
+	prebattle.open(checkpoint)
+
+
+func _close_prebattle(resume := true) -> void:
+	prebattle.hide()
+	prebattle.set_process_input(false)
+	prebattle.queue_free()
+	prebattle = null
+	if resume:
+		_resume_map()
+
+
+func _resume_map() -> void:
+	_return_frame = Engine.get_process_frames()
+	process_mode = Node.PROCESS_MODE_INHERIT
+	hud.show()
+
+
+func _deploy() -> void:
+	if prebattle == null or prebattle.deploy_button.disabled:
+		return
+	var request := checkpoint.build_request(movement, turns.day)
+	if request == null:
+		_command("cancel")
+		_target_changed()
+		return
+	_close_prebattle(false)
+	world.hide()
+	camera.enabled = false
+	battle = CAMPAIGN_BATTLE.instantiate()
+	battle.configure_battle_request(request)
+	battle.authorize_start = _authorize_start
+	battle.battle_started.connect(_on_battle_started)
+	battle.return_requested.connect(_return_from_battle, CONNECT_ONE_SHOT)
+	add_child(battle)
+	if not battle.deployment_valid():
+		_return_from_battle(null)
+		hud.notify("部署名单校验失败，已返回接敌位置")
+
+
+func _authorize_start(request: BattleRequest) -> bool:
+	return battle != null and checkpoint.can_start(movement, turns.day, request)
+
+
+func _on_battle_started(battle_id: String) -> void:
+	if battle != null and not battle.deployment_mode:
+		checkpoint.charge_started(movement, battle_id)
+
+
+func _return_from_battle(result: BattleResult) -> void:
+	if battle == null:
+		return
+	if checkpoint.charged and result == null:
+		return
+	if result != null and (not checkpoint.charged or result.battle_id != battle.current_request.battle_id):
+		return
+	pending_result = result
+	battle.release_scene()
+	battle = null
+	camera.enabled = true
+	_restore_checkpoint()
+	world.show()
+	hud.dismiss_notice()
+	_refresh()
+	if pending_result == null:
+		checkpoint = null
+		_resume_map()
+		hud.notify("已取消部署 · 剩余 %d 点行动力" % movement.army.ap)
+	else:
+		# S04 结算前不能将战前满员名单当作战后进度保存或继续行军。
+		route.hide()
+		hud.show()
+		hud.process_mode = Node.PROCESS_MODE_PAUSABLE
+		hud.show_pending_result()
+
+
+func _restore_checkpoint() -> void:
+	if checkpoint.matches_map(movement, turns.day):
+		movement.cancel()
+		camera.setup(camera.map_pixels, checkpoint.center, checkpoint.zoom)
+	else:
+		var restored := checkpoint.restore_movement()
+		map_size = restored.bounds.size
+		_setup(restored, checkpoint.center, checkpoint.zoom)
+	turns.day = checkpoint.day
+	selected = checkpoint.selected
 
 
 func _pick_cell(world: Vector2, ground_only: bool = false) -> Vector2i:
@@ -166,6 +289,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				camera.zoom_at(event.position, 1.18 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.18)
 				_sync_token()
 			MOUSE_BUTTON_LEFT:
+				if Engine.get_process_frames() == _return_frame or event.double_click:
+					return
 				if movement.state != StrategyMovementSystem.State.CONTACT:
 					if token.hit(world - token.position):
 						selected = true
@@ -191,7 +316,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _order(target: Vector2i) -> void:
-	if movement.state == StrategyMovementSystem.State.CONTACT:
+	if checkpoint != null or movement.state == StrategyMovementSystem.State.CONTACT:
 		return
 	if movement.revalidate():
 		_target_changed()
@@ -224,6 +349,22 @@ func _order(target: Vector2i) -> void:
 
 
 func _command(action: String) -> void:
+	if battle != null or (pending_result != null and action != "menu"):
+		return
+	if prebattle != null:
+		if action not in ["save", "cancel", "end_day"]:
+			return
+		if not checkpoint.matches_map(movement, turns.day):
+			_close_prebattle()
+			_restore_checkpoint()
+			checkpoint = null
+			_target_changed()
+			return
+		if action == "end_day" and movement.army.ap >= StrategyEncounterSystem.BATTLE_COST:
+			return
+		if action == "cancel":
+			_close_prebattle()
+			checkpoint = null
 	match action:
 		"focus":
 			selected = true
@@ -248,6 +389,9 @@ func _command(action: String) -> void:
 		"end_day":
 			if not turns.end_day(movement):
 				return
+			if prebattle != null:
+				_close_prebattle()
+				checkpoint = null
 			# 仅成功过日触发，读档和刷新界面不会重写周档。
 			if StrategyTurnSystem.starts_new_week(turns.day):
 				if saves.save_weekly(movement, turns.day, selected, camera.position, camera.zoom.x):
@@ -261,6 +405,8 @@ func _command(action: String) -> void:
 				hud.notify("已保存第 %d 日的进度" % turns.day)
 			else:
 				hud.notify(saves.error)
+			if prebattle != null:
+				prebattle.notice.text = hud.message.text
 		"load":
 			if saves.has_weekly():
 				_choose_save()
@@ -294,6 +440,8 @@ func _on_save_chosen(slot: int) -> void:
 
 
 func load_game(slot: int = StrategySaveSystem.MANUAL) -> bool:
+	if checkpoint != null:
+		return false
 	var snapshot := saves.load_game(slot)
 	if snapshot.is_empty():
 		hud.notify(saves.error)
@@ -304,4 +452,6 @@ func load_game(slot: int = StrategySaveSystem.MANUAL) -> bool:
 	_setup(snapshot.movement, snapshot.center, snapshot.zoom)
 	_refresh()
 	hud.notify("已载入第 %d 日的进度" % turns.day)
+	if movement.state == StrategyMovementSystem.State.CONTACT:
+		_show_prebattle()
 	return true

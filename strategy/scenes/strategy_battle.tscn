@@ -1,0 +1,8 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/battle_scene.tscn" id="1"]
+[ext_resource type="Script" path="res://strategy/adapters/strategy_battle_session.gd" id="2"]
+
+[node name="StrategyBattle" instance=ExtResource("1")]
+process_mode = 1
+script = ExtResource("2")

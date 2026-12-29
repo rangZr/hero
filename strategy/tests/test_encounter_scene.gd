@@ -41,6 +41,9 @@ func _run() -> void:
 			"zero": await _zero_flow()
 			"vertical": await _vertical_flow()
 			"weekly": await _weekly_flow()
+		if map.prebattle != null:
+			await _press("返回地图")
+			_check(map.movement.state == Move.State.IDLE and map.prebattle == null, "退出战前界面后恢复地图")
 		await _press("主菜单")
 		_check(current_scene is MainMenu and not is_instance_valid(map) and not is_instance_valid(enemy), "移除地图和敌军")
 		_check(root.get_camera_2d() == null and get_node_count() == nodes, "无相机和节点残留")
@@ -87,7 +90,8 @@ func _contact_flow() -> void:
 	_check(map.movement.state == Move.State.CONTACT and arrivals == 1, "只触发一次")
 	_check(map.movement.army.cell == CONTACT and map.movement.army.ap == 15, "接敌后位置与实际行动力")
 	_check("已接敌" in map.hud.hint.text and "接敌成功" in map.hud.message.text, "接敌提示")
-	_check(not map.hud.action_button.visible and map.hud.cancel_button.visible, "S02 只提供取消接敌")
+	_check(not map.hud.action_button.visible and map.hud.cancel_button.visible \
+		and map.prebattle != null and map.prebattle.back_button.is_visible_in_tree(), "由战前界面提供取消接敌")
 	_right(START)
 	_right(ENEMY)
 	_click(_screen(Vector2i(11, 9)))
@@ -96,7 +100,7 @@ func _contact_flow() -> void:
 	print("S02_CONTACT cell=", map.movement.army.cell, " ap=", map.movement.army.ap, " signals=", arrivals)
 	_key(KEY_F5)
 	var old := map.movement
-	var cancel := _button("取消接敌").get_global_rect().get_center()
+	var cancel := _button("返回地图").get_global_rect().get_center()
 	_click(cancel)
 	_click(cancel)
 	await _frames()
@@ -106,7 +110,8 @@ func _contact_flow() -> void:
 	await _frames()
 	_check(map.movement != old and not old.contact_reached.is_connected(map._on_contact), "解除旧对象的接敌信号")
 	_check(map.movement.state == Move.State.CONTACT and map.movement.army.ap == 15, "还原锁定状态和费用")
-	_check("已载入" in map.hud.message.text and "已接敌" in map.hud.hint.text, "读档不重播接敌消息")
+	_check("已载入" in map.hud.message.text and "已接敌" in map.hud.hint.text \
+		and map.prebattle != null and arrivals == 1, "读档恢复面板，不重播接敌消息")
 	map.movement.contact_reached.connect(_count_contact)
 	_right(ENEMY)
 	_key(KEY_ESCAPE)
@@ -188,7 +193,8 @@ func _zero_flow() -> void:
 	_right(ENEMY)
 	await _arrive()
 	_check(arrivals == 1 and map.movement.army.ap == 0 and "行动力不足" in map.hud.hint.text, "到达零点反馈")
-	_check(not map.hud.action_button.visible and map.hud.cancel_button.visible, "开战不可用")
+	_check(not map.hud.action_button.visible and map.hud.cancel_button.visible \
+		and map.prebattle.deploy_button.disabled and "行动力不足" in map.prebattle.cost_label.text, "开战不可用")
 	await _press("结束一日")
 	_check(map.movement.state == Move.State.PAUSED and map.movement.army.ap == 24 and arrivals == 1, "次日等待确认")
 	await _press("确认接敌")

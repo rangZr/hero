@@ -76,6 +76,14 @@ func dismiss_notice() -> void:
 	message.get_parent().get_parent().hide()
 
 
+func show_pending_result() -> void:
+	for button in find_children("*", "Button", true, false):
+		button.visible = button.name == &"menu"
+	personnel.text = "战前  " + personnel.text
+	hint.text = "战果待结算    本阶段无法继续行军或存档，返回主菜单后本场战果将丢失"
+	_center_panel.call_deferred(hint.get_parent().get_parent())
+
+
 func show_hover(cell: Vector2i, blocked: bool = false, occupied: bool = false) -> void:
 	hover_label.visible = cell != StrategyMovementSystem.NO_CELL
 	hover_label.text = "指向 " + _coords(cell) if hover_label.visible else ""
