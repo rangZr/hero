@@ -50,7 +50,8 @@ func _capture_result(result: BattleResult) -> void:
 			and result.outcome in ["player_victory", "enemy_victory", "draw"]:
 		_finished = result.duplicate_data()
 		ui.begin_button.hide()
-		ui.exit_button.tooltip_text = "返回战略地图查看本场状态"
+		ui.exit_button.text = "查看战果"
+		ui.exit_button.tooltip_text = "核对双方人员并保存战后进度"
 		ui.temporary_controls_panel.show()
 
 

@@ -1,11 +1,12 @@
 class_name StrategySaveSystem
 extends RefCounted
 
-## 手动档与三个周档共用存取校验，始终按实际保存的地形恢复。
+## 手动档、三个周档和独立战后档共用存取校验，始终按实际保存的地形恢复。
 const SLOT := "user://strategy_s01.json"
 const MANUAL := 0
 const WEEKLY_SLOTS := 3
-const VERSION := 3
+const AFTER_BATTLE := WEEKLY_SLOTS + 1
+const VERSION := 4
 const MAX_SIDE := 256
 
 var path: String
@@ -19,6 +20,8 @@ func _init(slot: String = SLOT) -> void:
 func slot_path(index: int) -> String:
 	if index == MANUAL:
 		return path
+	if index == AFTER_BATTLE:
+		return path.get_basename() + "_after_battle.json"
 	if index < 1 or index > WEEKLY_SLOTS:
 		return ""
 	return "%s_weekly_%d.json" % [path.get_basename(), index]
@@ -29,6 +32,18 @@ func has_weekly() -> bool:
 		if FileAccess.file_exists(slot_path(index)):
 			return true
 	return false
+
+
+func has_automatic() -> bool:
+	return has_weekly() or FileAccess.file_exists(slot_path(AFTER_BATTLE))
+
+
+func save_battle(movement: StrategyMovementSystem, day: int, selected: bool,
+		camera_center: Vector2, zoom: float) -> bool:
+	if movement.history.count() == 0 or movement.state != StrategyMovementSystem.State.IDLE:
+		error = "没有已结算的会战"
+		return false
+	return _write(slot_path(AFTER_BATTLE), movement, day, selected, camera_center, zoom)
 
 
 func save_weekly(movement: StrategyMovementSystem, day: int, selected: bool,
@@ -64,6 +79,7 @@ func _write(destination: String, movement: StrategyMovementSystem, day: int,
 	var snapshot := _army_snapshot(army)
 	snapshot.merge({
 		"version": VERSION, "map_size": _pair(movement.bounds.size), "day": day,
+		"battle_history": movement.history.to_dict(),
 		"blocked_cells": obstacles,
 		"enemy": _army_snapshot(enemy) if enemy != null else null,
 		"encounter": null,
@@ -93,16 +109,20 @@ func _write(destination: String, movement: StrategyMovementSystem, day: int,
 	file.flush()
 	var ok := file.get_error() == OK
 	file.close()
-	if not ok or _read(temp).is_empty():
+	if not ok or _read(temp, destination == slot_path(AFTER_BATTLE)).is_empty():
 		DirAccess.remove_absolute(temp)
 		error = "存档校验失败，原存档未改动"
 		return false
 	# 先写临时文件并读回验证，避免写入中断时截断原档。
-	if DirAccess.rename_absolute(temp, destination) != OK:
+	if _replace(temp, destination) != OK:
 		DirAccess.remove_absolute(temp)
 		error = "无法替换存档"
 		return false
 	return true
+
+
+func _replace(temp: String, destination: String) -> Error:
+	return DirAccess.rename_absolute(temp, destination)
 
 
 static func _army_snapshot(army: StrategyArmyData) -> Dictionary:
@@ -112,6 +132,8 @@ static func _army_snapshot(army: StrategyArmyData) -> Dictionary:
 		units.append({"unit_id": soldier.unit_id, "unit_type_id": soldier.unit_type_id})
 	return {
 		"army_id": roster.army_id, "hero_id": roster.hero.hero_id, "hero_name": roster.hero.display_name,
+		"base_leadership": roster.hero.base_leadership, "leadership_bonus": roster.hero.leadership_bonus,
+		"hero_rest_days": army.hero_rest_days, "trapped": army.trapped, "wounded": army.wounded.keys(),
 		"units": units, "cell": _pair(army.cell), "ap": army.ap,
 	}
 
@@ -121,10 +143,10 @@ func load_game(index: int = MANUAL) -> Dictionary:
 	if source.is_empty():
 		error = "不存在的存档槽位"
 		return {}
-	return _read(source)
+	return _read(source, index == AFTER_BATTLE)
 
 
-func _read(source: String) -> Dictionary:
+func _read(source: String, after_battle := false) -> Dictionary:
 	error = "尚无战略地图存档"
 	if not FileAccess.file_exists(source):
 		return {}
@@ -168,7 +190,7 @@ func _read(source: String) -> Dictionary:
 	if camera[2] <= 0:
 		return {}
 	# 在独立对象上重建并校验。全部成功后才允许场景替换旧地图。
-	var army := _read_army(data, "player", "player")
+	var army := _read_army(data, "player", "player", int(data.version))
 	if army == null:
 		error = "军团编号、兵种或领导力无效"
 		return {}
@@ -180,10 +202,20 @@ func _read(source: String) -> Dictionary:
 	if data.version >= 3 and data.enemy != null:
 		if not data.enemy is Dictionary:
 			return {}
-		var enemy := _read_army(data.enemy, "enemy", "enemy_ai")
+		var enemy := _read_army(data.enemy, "enemy", "enemy_ai", int(data.version))
 		if enemy == null or not movement.set_opponent(enemy):
 			error = "敌军位置、名单或双方编号无效"
 			return {}
+	if data.version >= 4:
+		var history := StrategyBattleHistory.from_dict(data.get("battle_history"), int(data.day), bounds)
+		if history == null or not history.agrees_with(army, int(data.day)) \
+				or (movement.opponent != null and not history.agrees_with(movement.opponent, int(data.day))):
+			error = "战报与人员记录不符"
+			return {}
+		movement.history = history
+		var latest := history.latest()
+		if not latest.is_empty() and latest.day == data.day and latest.outcome == "draw":
+			movement.draw_opponent = latest.enemy.army_id
 	var target := StrategyGrid.NONE
 	if data.target != null:
 		if not _point(data.target, 0, MAX_SIDE):
@@ -201,6 +233,9 @@ func _read(source: String) -> Dictionary:
 			movement.pause()
 	elif data.preview:
 		return {}
+	if after_battle and not _matches_battle_end(movement, int(data.day)):
+		error = "战后档与最后一次会战的日期、位置或行动力不符"
+		return {}
 	error = ""
 	return {
 		"size": size, "army": army, "day": int(data.day), "target": target,
@@ -210,7 +245,19 @@ func _read(source: String) -> Dictionary:
 	}
 
 
-static func _read_army(data: Dictionary, faction: String, mode: String) -> StrategyArmyData:
+## 只有战后专用槽位必须精确对应结算时刻。手动档和周档允许继续行军和过日。
+static func _matches_battle_end(move: StrategyMovementSystem, day: int) -> bool:
+	var last := move.history.latest()
+	if last.is_empty() or last.day != day or move.state != StrategyMovementSystem.State.IDLE or move.opponent == null:
+		return false
+	for army: StrategyArmyData in [move.army, move.opponent]:
+		var side: Dictionary = last.player if army == move.army else last.enemy
+		if side.army_id != army.roster.army_id or _cell(side.after) != army.cell or side.ap != army.ap:
+			return false
+	return true
+
+
+static func _read_army(data: Dictionary, faction: String, mode: String, version: int) -> StrategyArmyData:
 	if not _text(data.get("army_id")) or not _text(data.get("hero_id")) or not _text(data.get("hero_name")):
 		return null
 	if not _point(data.get("cell"), 0, MAX_SIDE) or not _integer(data.get("ap"), 0, StrategyArmyData.DAILY_AP):
@@ -219,6 +266,20 @@ static func _read_army(data: Dictionary, faction: String, mode: String) -> Strat
 	army.cell = _cell(data.cell)
 	army.ap = int(data.ap)
 	var hero := BattleHeroData.new(data.hero_id, data.hero_name, faction)
+	if version >= 4:
+		if not _integer(data.get("base_leadership"), 0, 2147483647) \
+				or not _integer(data.get("leadership_bonus"), -2147483647, 2147483647) \
+				or not _integer(data.get("hero_rest_days"), 0, StrategyBattleHistory.HERO_REST_DAYS) \
+				or not data.get("trapped") is bool or not data.get("wounded") is Array:
+			return null
+		hero.base_leadership = int(data.base_leadership)
+		hero.leadership_bonus = int(data.leadership_bonus)
+		army.hero_rest_days = int(data.hero_rest_days)
+		army.trapped = data.trapped
+		for id in data.wounded:
+			if not _text(id) or army.wounded.has(id):
+				return null
+			army.wounded[id] = true
 	army.roster = BattleArmyData.new(data.army_id, faction, mode, hero)
 	if not data.get("units") is Array:
 		return null

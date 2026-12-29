@@ -16,6 +16,8 @@ var _size: Vector2i
 var _step_duration: float
 var _blocked: Array[Vector2i]
 var _request: BattleRequest
+var _history: StrategyBattleHistory
+var _receipt: Dictionary = {}
 
 
 static func capture(move: StrategyMovementSystem, date: int, focus: Vector2,
@@ -28,20 +30,13 @@ static func capture(move: StrategyMovementSystem, date: int, focus: Vector2,
 	snapshot.zoom = scale
 	snapshot.selected = selection
 	snapshot.previous_cell = move.encounter.previous_cell
-	snapshot.attacker = _copy_army(move.army)
-	snapshot.defender = _copy_army(move.opponent)
+	snapshot.attacker = move.army.duplicate_data()
+	snapshot.defender = move.opponent.duplicate_data()
 	snapshot._size = move.bounds.size
 	snapshot._step_duration = move.seconds_per_step
+	snapshot._history = move.history
 	snapshot._blocked.assign(move.grid.blocked.keys())
 	return snapshot
-
-
-static func _copy_army(army: StrategyArmyData) -> StrategyArmyData:
-	var copy := StrategyArmyData.new()
-	copy.cell = army.cell
-	copy.ap = army.ap
-	copy.roster = army.roster.duplicate_data()
-	return copy
 
 
 static func _valid_contact(move: StrategyMovementSystem) -> bool:
@@ -49,7 +44,7 @@ static func _valid_contact(move: StrategyMovementSystem) -> bool:
 		return false
 	var a := move.army
 	var b := move.opponent
-	return move.encounter.can_contact(a, b) and move.route.is_empty() \
+	return move.encounter.can_contact(a, b) and move.route.is_empty() and move.encounter_blocker().is_empty() \
 		and move.grid.walkable(a.cell) and move.grid.occupied.has(b.cell) \
 		and move.bounds.has_point(b.cell) and not move.grid.blocked.has(b.cell) \
 		and a.distinct_from(b) and a.roster.faction_id == "player" and a.roster.control_mode == "player" \
@@ -71,12 +66,11 @@ static func composition(roster: BattleArmyData) -> Array[String]:
 
 
 func matches_map(move: StrategyMovementSystem, date: int) -> bool:
-	return date == day and _valid_contact(move) and move.bounds.size == _size \
+	return date == day and _valid_contact(move) and move.history == _history and move.bounds.size == _size \
 		and move.grid.blocked.keys() == _blocked and move.encounter.previous_cell == previous_cell \
 		and move.army.cell == attacker.cell and move.opponent.cell == defender.cell \
 		and move.army.ap == attacker.ap - (COST if charged else 0) and move.opponent.ap == defender.ap \
-		and move.army.roster.to_dict() == attacker.roster.to_dict() \
-		and move.opponent.roster.to_dict() == defender.roster.to_dict()
+		and move.army.same_personnel(attacker) and move.opponent.same_personnel(defender)
 
 
 ## 仅在进入部署时分配一次会战编号。重复点击不能重发请求。
@@ -86,7 +80,7 @@ func build_request(move: StrategyMovementSystem, date: int) -> BattleRequest:
 	var id := "camp-" + Crypto.new().generate_random_bytes(16).hex_encode()
 	var request := BattleRequest.new(id, randi())
 	request.source = "campaign"
-	request.armies = [attacker.roster.duplicate_data(), defender.roster.duplicate_data()]
+	request.armies = [attacker.battle_roster(), defender.battle_roster()]
 	if not request.validate().valid:
 		return null
 	request.map_size = BattleScene.recommended_map_size(request)
@@ -114,10 +108,32 @@ func charge_started(move: StrategyMovementSystem, battle_id: String) -> bool:
 	return true
 
 
+## 场上按士兵、英雄出场，请求按英雄、士兵列出。比较编号集合，不能依赖顺序。
+func matches_result(result: BattleResult) -> bool:
+	if not charged or _request == null or result == null or result.battle_id != _request.battle_id:
+		return false
+	var expected := _request.personnel_ids()
+	var submitted := result.original_personnel_ids.duplicate()
+	expected.sort()
+	submitted.sort()
+	return submitted == expected
+
+
+## 旧回调仍可能持有交战前的地图对象。写档成功后在同一安全点留一份回执。
+func remember_report(report: Dictionary) -> void:
+	if _receipt.is_empty() and _request != null and report.battle_id == _request.battle_id:
+		_receipt = report.duplicate(true)
+
+
+func receipt(battle_id: String) -> Dictionary:
+	return _receipt.duplicate(true) if _receipt.get("battle_id") == battle_id else {}
+
+
 ## 正常返回沿用冻结的地图。若部署期间数据被其他调用方改动，从独立副本恢复。
 func restore_movement() -> StrategyMovementSystem:
-	var move := StrategyMovementSystem.new(_size, _copy_army(attacker), _step_duration, _blocked)
-	move.set_opponent(_copy_army(defender))
+	var move := StrategyMovementSystem.new(_size, attacker.duplicate_data(), _step_duration, _blocked)
+	move.history = _history
+	move.set_opponent(defender.duplicate_data())
 	if charged:
 		move.army.ap -= COST
 	return move

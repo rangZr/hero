@@ -78,7 +78,7 @@ func _show_home() -> void:
 	var start_button := _button("开始游戏", Vector2(330, 54), true)
 	start_button.pressed.connect(_show_mode_page)
 	menu_box.add_child(start_button)
-	var can_resume := FileAccess.file_exists(strategy_saves.path) or strategy_saves.has_weekly()
+	var can_resume := FileAccess.file_exists(strategy_saves.path) or strategy_saves.has_automatic()
 	var resume := _button("载入存档", Vector2(330, 54), can_resume)
 	resume.pressed.connect(_resume_strategy)
 	menu_box.add_child(resume)
@@ -99,7 +99,7 @@ func _show_home() -> void:
 	scenery_box.add_child(preview)
 
 func _resume_strategy() -> void:
-	if not strategy_saves.has_weekly():
+	if not strategy_saves.has_automatic():
 		_open_strategy(true)
 		return
 	var panel := StrategyLoadPanel.new()

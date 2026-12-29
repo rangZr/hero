@@ -28,6 +28,7 @@ var prebattle: StrategyPrebattlePanel
 var battle: StrategyBattleSession
 var checkpoint: StrategyBattleAdapter
 var pending_result: BattleResult
+var report_panel: StrategySettlementPanel
 var _return_frame := -1
 
 
@@ -99,7 +100,7 @@ func _process(delta: float) -> void:
 
 
 func set_enemy(other: StrategyArmyData) -> bool:
-	if battle != null or pending_result != null or not movement.set_opponent(other):
+	if battle != null or report_panel != null or not movement.set_opponent(other):
 		return false
 	if prebattle != null:
 		_close_prebattle()
@@ -203,20 +204,70 @@ func _return_from_battle(result: BattleResult) -> void:
 	battle.release_scene()
 	battle = null
 	camera.enabled = true
-	_restore_checkpoint()
 	world.show()
 	hud.dismiss_notice()
-	_refresh()
 	if pending_result == null:
+		_restore_checkpoint()
 		checkpoint = null
+		_refresh()
 		_resume_map()
 		hud.notify("已取消部署 · 剩余 %d 点行动力" % movement.army.ap)
 	else:
-		# S04 结算前不能将战前满员名单当作战后进度保存或继续行军。
-		route.hide()
-		hud.show()
-		hud.process_mode = Node.PROCESS_MODE_PAUSABLE
-		hud.show_pending_result()
+		camera.setup(camera.map_pixels, checkpoint.center, checkpoint.zoom)
+		_settle_battle()
+
+
+func _settle_battle() -> void:
+	if pending_result == null or checkpoint == null or report_panel != null:
+		return
+	var decision := StrategyBattleSettlement.submit(pending_result, checkpoint, movement, turns.day, saves)
+	if not decision.valid:
+		report_panel = StrategySettlementPanel.new()
+		report_panel.retry_requested.connect(_retry_settlement, CONNECT_ONE_SHOT)
+		report_panel.abandon_requested.connect(_abandon_battle, CONNECT_ONE_SHOT)
+		add_child(report_panel)
+		report_panel.open_failure(decision.error, decision.status == "write_failed")
+		return
+	if decision.status == "accepted":
+		selected = checkpoint.selected
+		_setup(decision.movement, checkpoint.center, checkpoint.zoom)
+		_refresh()
+	checkpoint = null
+	_show_report(false)
+
+
+func _retry_settlement() -> void:
+	_remove_report()
+	_settle_battle()
+
+
+func _abandon_battle() -> void:
+	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+
+
+func _show_report(reviewing: bool) -> void:
+	if report_panel != null or movement.history.count() == 0:
+		return
+	camera.dragging = false
+	process_mode = Node.PROCESS_MODE_DISABLED
+	hud.hide()
+	report_panel = StrategySettlementPanel.new()
+	report_panel.closed.connect(_close_report, CONNECT_ONE_SHOT)
+	add_child(report_panel)
+	report_panel.open(movement.history, reviewing)
+
+
+func _remove_report() -> void:
+	report_panel.hide()
+	report_panel.set_process_input(false)
+	report_panel.queue_free()
+	report_panel = null
+
+
+func _close_report() -> void:
+	_remove_report()
+	pending_result = null
+	_resume_map()
 
 
 func _restore_checkpoint() -> void:
@@ -275,7 +326,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_SPACE: _command("focus")
 			KEY_F5: _command("save")
 			KEY_F9:
-				if not FileAccess.file_exists(saves.path) and saves.has_weekly():
+				if not FileAccess.file_exists(saves.path) and saves.has_automatic():
 					_choose_save()
 				else:
 					load_game()
@@ -316,7 +367,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _order(target: Vector2i) -> void:
-	if checkpoint != null or movement.state == StrategyMovementSystem.State.CONTACT:
+	if checkpoint != null or report_panel != null or movement.state == StrategyMovementSystem.State.CONTACT:
 		return
 	if movement.revalidate():
 		_target_changed()
@@ -329,6 +380,9 @@ func _order(target: Vector2i) -> void:
 		return
 	hud.dismiss_notice()
 	var enemy_order := movement.grid.occupied.has(target)
+	if enemy_order and not movement.encounter_blocker().is_empty():
+		hud.notify(movement.encounter_blocker())
+		return
 	var same_order := movement.encounter != null if enemy_order else \
 			movement.encounter == null and target == movement.destination()
 	if same_order:
@@ -349,7 +403,7 @@ func _order(target: Vector2i) -> void:
 
 
 func _command(action: String) -> void:
-	if battle != null or (pending_result != null and action != "menu"):
+	if battle != null or report_panel != null:
 		return
 	if prebattle != null:
 		if action not in ["save", "cancel", "end_day"]:
@@ -408,10 +462,13 @@ func _command(action: String) -> void:
 			if prebattle != null:
 				prebattle.notice.text = hud.message.text
 		"load":
-			if saves.has_weekly():
+			if saves.has_automatic():
 				_choose_save()
 			else:
 				load_game()
+			return
+		"report":
+			_show_report(true)
 			return
 		"menu":
 			get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
@@ -440,7 +497,7 @@ func _on_save_chosen(slot: int) -> void:
 
 
 func load_game(slot: int = StrategySaveSystem.MANUAL) -> bool:
-	if checkpoint != null:
+	if checkpoint != null or report_panel != null:
 		return false
 	var snapshot := saves.load_game(slot)
 	if snapshot.is_empty():

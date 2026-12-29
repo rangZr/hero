@@ -17,6 +17,7 @@ var points: Label
 var gauge: ProgressBar
 var action_button: Button
 var cancel_button: Button
+var report_button: Button
 var notice_timer: Timer
 
 
@@ -26,8 +27,10 @@ func _ready() -> void:
 	location = _label(left, 17, PAPER)
 	hover_label = _label(left, 16, Color("#bed5c2"))
 	var right := _panel(1, -20, 22, 54)
-	_button(right, "存档", "save", "保存手动档  F5  ·  不影响每周自动档")
-	_button(right, "读档", "load", "选择手动档或每周自动档  ·  F9 优先载入手动档")
+	report_button = _button(right, "战报", "report", "复看已结算的会战和逐人记录")
+	report_button.hide()
+	_button(right, "存档", "save", "保存手动档  F5  ·  不影响周档和战后档")
+	_button(right, "读档", "load", "选择手动档、周档或战后档  ·  F9 优先载入手动档")
 	_button(right, "主菜单", "menu", "退出地图，未保存的进度会丢失")
 	var notice := _panel(0.5, 0, 28, 44)
 	message = _label(notice, 17, GOLD)
@@ -76,14 +79,6 @@ func dismiss_notice() -> void:
 	message.get_parent().get_parent().hide()
 
 
-func show_pending_result() -> void:
-	for button in find_children("*", "Button", true, false):
-		button.visible = button.name == &"menu"
-	personnel.text = "战前  " + personnel.text
-	hint.text = "战果待结算    本阶段无法继续行军或存档，返回主菜单后本场战果将丢失"
-	_center_panel.call_deferred(hint.get_parent().get_parent())
-
-
 func show_hover(cell: Vector2i, blocked: bool = false, occupied: bool = false) -> void:
 	hover_label.visible = cell != StrategyMovementSystem.NO_CELL
 	hover_label.text = "指向 " + _coords(cell) if hover_label.visible else ""
@@ -104,9 +99,18 @@ func _center_panel(panel: Control) -> void:
 
 func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void:
 	var army := march.army
+	report_button.visible = march.history.count() > 0
 	date.text = "第 %d 日  ·  第 %d 周" % [day, StrategyTurnSystem.week_for(day)]
 	location.text = "军团  %s" % _coords(army.cell)
 	personnel.text = "1 将  %d 兵" % army.roster.soldier_count()
+	if report_button.visible:
+		personnel.text = "在编 %d 兵   可战 %d   伤兵 %d\n领导力 %d / %d" % [
+			army.roster.soldier_count(), army.ready_count(), army.wounded.size(),
+			army.roster.leadership_used(), army.roster.hero.effective_leadership()]
+		if army.hero_rest_days > 0:
+			personnel.text += "   英雄休整 %d 日" % army.hero_rest_days
+		if army.trapped:
+			personnel.text += "   受困"
 	points.text = "行动力     %d / %d" % [army.ap, army.DAILY_AP]
 	gauge.value = army.ap
 	var moving := march.state == StrategyMovementSystem.State.MARCHING
@@ -131,6 +135,8 @@ func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void
 			hint.text += "    请结束一日"
 	elif not plan:
 		var tip := "右键地面预览路线     右键敌军接近" if march.opponent != null else "右键预览路线"
+		if march.opponent != null and not march.encounter_blocker().is_empty():
+			tip = march.encounter_blocker()
 		hint.text = tip + "     中键拖动     滚轮缩放     空格定位" if army.ap > 0 else "今日行动力已用尽，结束一日后可继续行军"
 	else:
 		var prefix := "行动力已用尽" if army.ap == 0 else ("行军中" if moving else "路线")

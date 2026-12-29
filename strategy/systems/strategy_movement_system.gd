@@ -14,6 +14,8 @@ var bounds: Rect2i:
 var army: StrategyArmyData
 var opponent: StrategyArmyData
 var encounter: StrategyEncounterSystem
+var history := StrategyBattleHistory.new()
+var draw_opponent := ""
 var route: Array[Vector2i] = []
 var state := State.IDLE
 var fraction := 0.0
@@ -51,8 +53,20 @@ func revalidate() -> bool:
 	return changed or invalid
 
 
+func encounter_blocker() -> String:
+	if opponent == null or opponent.roster == null:
+		return "目标已离开"
+	if draw_opponent == opponent.roster.army_id:
+		return "今日两军已战平，不能再次交战"
+	if army.hero_rest_days > 0:
+		return "我方英雄负伤，还需休整 %d 日才能再战" % army.hero_rest_days
+	if opponent.hero_rest_days > 0:
+		return "敌方英雄负伤，%d 日后可再战" % opponent.hero_rest_days
+	return ""
+
+
 func preview_encounter() -> bool:
-	if state == State.CONTACT:
+	if state == State.CONTACT or not encounter_blocker().is_empty():
 		return false
 	cancel()
 	revalidate()
@@ -154,6 +168,7 @@ func advance(delta: float) -> void:
 		if encounter != null:
 			encounter.previous_cell = army.cell
 		army.cell = route.pop_front()
+		army.trapped = false
 		army.ap -= STEP_COST
 		fraction -= 1.0
 		if route.is_empty() and encounter != null:

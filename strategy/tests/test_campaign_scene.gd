@@ -7,14 +7,17 @@ var ids := {}
 var menu_nodes: int
 var orphans: float
 var saved: String
+var battle_slot: String
 
 
 func _run() -> void:
 	slot = "user://s03_scene_%d.json" % OS.get_process_id()
-	if FileAccess.file_exists(slot) or FileAccess.file_exists(slot + ".tmp"):
-		push_error("同名测试存档已存在")
-		quit(1)
-		return
+	battle_slot = StrategySaveSystem.new(slot).slot_path(StrategySaveSystem.AFTER_BATTLE)
+	for file in [slot, slot + ".tmp", battle_slot, battle_slot + ".tmp"]:
+		if FileAccess.file_exists(file):
+			push_error("同名测试存档已存在")
+			quit(1)
+			return
 	create_timer(240.0).timeout.connect(_timeout)
 	change_scene_to_file(ProjectSettings.get_setting("application/run/main_scene"))
 	await scene_changed
@@ -34,6 +37,13 @@ func _run() -> void:
 	if errors.is_empty():
 		print("S03_CAMPAIGN_SCENE_PASS unique_battles=", ids.size(), " orphans=", orphans)
 	quit(0 if errors.is_empty() else 1)
+
+
+func _cleanup() -> void:
+	super._cleanup()
+	for file in [battle_slot, battle_slot + ".tmp"]:
+		if FileAccess.file_exists(file):
+			DirAccess.remove_absolute(file)
 
 
 func _start_map() -> void:
@@ -270,7 +280,7 @@ func _fight(outcome: String) -> void:
 		_check(result.final_states.has(id), "战果缺失人员 " + id)
 	_check(result.statistics.ai_event_count > 0 and result.battle_id == request.battle_id, "原战果包含 AI 事件和正确编号")
 	print("S03_FIGHT case=", outcome, " actual=", result.outcome, " personnel=", result.final_states.size(), " ap=", map.movement.army.ap, " seconds=", scene.combat_system.elapsed)
-	await _press("返回战略地图")
+	await _press("查看战果")
 	var copy := map.pending_result
 	_check(not is_instance_valid(scene) and copy != null and copy != result and copy.to_dict() == result.to_dict(), "释放战场前独立封存")
 	result.events.clear()
@@ -281,8 +291,20 @@ func _fight(outcome: String) -> void:
 	_right(ENEMY)
 	_right(ENEMY)
 	map.hud.command.emit("end_day")
-	_check(map.pending_result == copy and map.prebattle == null and map.turns.day == 1 and map.movement.army.ap == 14, "待结算不重复开战、不推进日期")
-	_check("战果待结算" in map.hud.hint.text and not map.load_game(), "待结算状态明确，不能读档覆盖")
+	var ap := 0 if result.outcome == "enemy_victory" else 14
+	_check(map.pending_result == copy and map.prebattle == null and map.turns.day == 1 and map.movement.army.ap == ap, "战报不重复开战、不推进日期")
+	_check(map.report_panel != null and not map.load_game() and map.movement.history.count() == 1, "只展示一份战果，战报内不能读档覆盖")
+	_check(map.movement.history.latest().battle_id == request.battle_id and FileAccess.file_exists(battle_slot), "战后独立存档")
+	if outcome != "natural":
+		var lost := outcome != "player_victory"
+		_check(map.movement.army.wounded.size() == (14 if lost else 0), "倒下的 24 兵裁定 10 死 14 伤")
+		_check(map.movement.army.hero_rest_days == (3 if lost else 0), "英雄伤情单列")
+		_check(map.movement.army.roster.units.size() == (14 if lost else 24), "战后编制")
+		var cell := ENEMY if outcome == "player_victory" else (Vector2i(12, 10) if lost and outcome != "draw" else CONTACT)
+		_check(map.movement.army.cell == cell and map.movement.opponent.cell != cell, "胜负平换位")
 	if not saved.is_empty():
-		_check(FileAccess.get_file_as_string(slot) == saved, "未结算不写档")
+		_check(FileAccess.get_file_as_string(slot) == saved, "战后不覆盖手动档")
+	await _press("返回地图")
+	_check(map.report_panel == null and map.pending_result == null and map.can_process(), "退出战报恢复地图")
+	_check(map.movement.army.ap == ap and map.turns.day == 1 and map.hud.report_button.visible, "战后保留日期和剩余点数")
 	await _menu()

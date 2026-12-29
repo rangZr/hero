@@ -8,6 +8,38 @@ const DISPLAY_NAME := "皇家军团"
 var roster: BattleArmyData
 var cell: Vector2i
 var ap: int = DAILY_AP
+## roster 保留全部在编人员。随军伤兵仍占领导力，只在创建出战副本时排除。
+var wounded: Dictionary[String, bool] = {}
+var hero_rest_days := 0
+var trapped := false
+
+
+func duplicate_data() -> StrategyArmyData:
+	var copy := StrategyArmyData.new()
+	copy.roster = roster.duplicate_data()
+	copy.cell = cell
+	copy.ap = ap
+	copy.wounded = wounded.duplicate()
+	copy.hero_rest_days = hero_rest_days
+	copy.trapped = trapped
+	return copy
+
+
+func same_personnel(other: StrategyArmyData) -> bool:
+	return roster.to_dict() == other.roster.to_dict() and wounded == other.wounded \
+		and hero_rest_days == other.hero_rest_days and trapped == other.trapped
+
+
+func ready_count() -> int:
+	return roster.soldier_count() - wounded.size()
+
+
+func battle_roster() -> BattleArmyData:
+	var copy := roster.duplicate_data()
+	for i in range(copy.units.size() - 1, -1, -1):
+		if wounded.has(copy.units[i].unit_id):
+			copy.units.remove_at(i)
+	return copy
 
 
 static func starting_at(start: Vector2i) -> StrategyArmyData:
@@ -59,4 +91,7 @@ func valid_roster() -> bool:
 		if unit.unit_id.strip_edges().is_empty() or ids.has(unit.unit_id) or unit.leadership_cost() < 0:
 			return false
 		ids[unit.unit_id] = true
-	return roster.leadership_used() <= hero.effective_leadership()
+	for id in wounded:
+		if not wounded[id] or id == hero.hero_id or not ids.has(id):
+			return false
+	return hero_rest_days >= 0 and roster.leadership_used() <= hero.effective_leadership()

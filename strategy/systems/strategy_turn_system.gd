@@ -24,4 +24,8 @@ func end_day(movement: StrategyMovementSystem) -> bool:
 	movement.pause()
 	day += 1
 	movement.army.ap = StrategyArmyData.DAILY_AP
+	movement.draw_opponent = ""
+	movement.army.hero_rest_days = maxi(0, movement.army.hero_rest_days - 1)
+	if movement.opponent != null:
+		movement.opponent.hero_rest_days = maxi(0, movement.opponent.hero_rest_days - 1)
 	return true

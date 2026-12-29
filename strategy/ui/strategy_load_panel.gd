@@ -37,12 +37,12 @@ func open(saves: StrategySaveSystem) -> void:
 	title.add_theme_color_override("font_color", Color("#ffdf8b"))
 	rows.add_child(title)
 	var tip := Label.new()
-	tip.text = "每满 7 日自动保存，三个周档轮换使用。载入会替换当前进度。"
+	tip.text = "每周轮换三个周档，战后另存一份。载入会替换当前进度。"
 	tip.add_theme_color_override("font_color", Color("#cfddcf"))
 	rows.add_child(tip)
 
 	var slots: Array[int] = []
-	for index in range(1, saves.WEEKLY_SLOTS + 1):
+	for index in range(1, saves.AFTER_BATTLE + 1):
 		if FileAccess.file_exists(saves.slot_path(index)):
 			slots.append(index)
 	slots.sort_custom(func(a: int, b: int) -> bool:
@@ -53,6 +53,8 @@ func open(saves: StrategySaveSystem) -> void:
 	for index in slots:
 		var entry := saves.load_game(index)
 		var caption := "手动存档" if index == saves.MANUAL else "每周自动"
+		if index == saves.AFTER_BATTLE:
+			caption = "战后自动"
 		if entry.is_empty():
 			caption += "     ·     " + saves.error
 		else:
