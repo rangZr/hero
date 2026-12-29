@@ -505,8 +505,8 @@ func _on_inspected_enemy_changed(unit: BattleUnit) -> void:
 func _update_enemy_marker() -> void:
 	var transform_to_screen := battle_world.get_global_transform_with_canvas()
 	var unit := _inspected_enemy
-	var radius := maxf(4.5, transform_to_screen.x.length() * (0.54 if unit.data.is_hero else 0.45))
-	ui.overlay.set_enemy_marker(transform_to_screen * unit.position, radius, unit.health / unit.max_health, unit.morale / 100.0)
+	ui.set_enemy_marker(transform_to_screen * unit.position, transform_to_screen.x.length(),
+			unit.data.is_hero, unit.health / unit.max_health, unit.morale / 100.0)
 
 func get_inspected_enemy_snapshot() -> Dictionary:
 	var unit := _inspected_enemy

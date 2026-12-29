@@ -156,7 +156,7 @@ func _build_hud() -> void:
 	# Keep the legacy summary label parented even while hidden.  Leaving this
 	# dynamically created Label unattached produced one orphan on every exit.
 	left_box.add_child(selection_label)
-	hint_label = _label("左键选兵或查看敌军 · 拖框多选 · 双击选同类 · Shift 加减选 · 右键移动或攻击 · 中键拖视野 · 滚轮缩放", 13, Color("#afbdad"))
+	hint_label = _label("左键选兵或查看敌军 · 右键移动或攻击\n拖框多选 · Shift 加减选 · 双击选同类\n中键平移 · 滚轮缩放 · Esc 关闭详情", 13, Color("#afbdad"))
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left_box.add_child(hint_label)
 	_build_enemy_panel(left_column)
@@ -387,6 +387,10 @@ func _add_enemy_meter(box: VBoxContainer, title: String, value: Label, color: Co
 	value.custom_minimum_size.x = 88
 	row.add_child(value)
 	return bar
+
+func set_enemy_marker(center: Vector2, pixels_per_meter: float, is_hero: bool, health_ratio: float, morale_ratio: float) -> void:
+	var radius := maxf(4.5, pixels_per_meter * (0.54 if is_hero else 0.45))
+	overlay.set_enemy_marker(center, radius, health_ratio, morale_ratio)
 
 func hide_enemy_inspection() -> void:
 	enemy_panel.hide()

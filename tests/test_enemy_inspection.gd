@@ -85,6 +85,22 @@ func _run() -> void:
 	_mouse(close_point, false)
 	_check(_closed() and scene.selected_units == [player], "close button preserves selection")
 
+	# Overlapping hit areas must resolve to the nearer body, regardless of side.
+	var starting_position := enemy.position
+	enemy.position = player.position + Vector2.UP
+	for offset in [0.57, 0.43]:
+		var hit := _screen(player.position + Vector2.UP * offset)
+		_mouse(hit, true)
+		_mouse(hit, false)
+		if offset > 0.5:
+			_check(scene.get_inspected_enemy_snapshot().get("unit_id") == enemy.data.unit_id, "enemy wins a close hit when nearer")
+		else:
+			_check(_closed() and scene.selected_units == [player], "nearer friendly returns to selection")
+	_click(player)
+	_check(scene.get_selected_count() == 24 and not enemy.selected, "friendly double click selects visible allies of the same type only")
+	enemy.position = starting_position
+	_click(player)
+
 	# The inspected person can move while the mouse is down.
 	var press_point := _screen(archer.position)
 	_mouse(press_point, true)
@@ -140,8 +156,38 @@ func _run() -> void:
 	enemy.mark_scattered()
 	_check(_closed(), "scattering removes the panel and marker")
 	_click(hero)
+	for unit: BattleUnit in scene.units:
+		if unit.controllable:
+			unit.apply_damage(unit.health)
+	scene._process(0.1)
+	_check(scene.combat_finished and hero.is_alive() and _closed(), "battle results close an inspection even when its target survives")
+	_click(hero)
+	_check(_closed(), "inspection must not reopen over the results")
+	scene.reenter_practice()
+	hero = scene.unit_container.get_node("quick_enemy_hero")
+	_click(hero)
+	_check(ui.enemy_panel.visible, "reopening the roster allows new inspection")
 	scene.exit_practice()
 	_check(_closed(), "exit cleans inspection")
+	# The faction ID is chosen by the provider. Control mode distinguishes allied AI.
+	var original := scene.current_request
+	var request := original.duplicate_data("INSPECTION-SIDES")
+	var opposing_army := request.armies[1]
+	opposing_army.faction_id = "north"
+	opposing_army.hero.faction_id = "north"
+	for soldier in opposing_army.units:
+		soldier.faction_id = "north"
+	var allied_hero := BattleHeroData.new("ally_hero", "友军旗将", "ally")
+	request.armies.append(BattleArmyData.new("ally_army", "ally", "ally_ai", allied_hero))
+	scene.configure_battle_request(request)
+	scene.reenter_practice()
+	var ally: BattleUnit = scene.unit_container.get_node("ally_hero")
+	ally.position = Vector2(8, 0)
+	_click(ally)
+	_check(_closed() and scene.get_selected_count() == 0, "non-player allied AI is not an enemy")
+	_click(scene.unit_container.get_node("quick_enemy_hero"))
+	_check(ui.enemy_panel.visible, "enemy inspection supports provider-specific faction IDs")
+	scene.configure_battle_request(original)
 	scene.reenter_practice()
 	_check(_closed() and scene.get_selected_count() == 0, "a new battle has no stale target")
 	await process_frame
