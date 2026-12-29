@@ -4,9 +4,11 @@ extends RefCounted
 ## 路线不含起点。军团数据只记已落地的整格，插值进度始终可丢弃。
 enum State { IDLE, PREVIEW, MARCHING, PAUSED }
 const STEP_COST := 1
-const NO_CELL := Vector2i(-1, -1)
+const NO_CELL := StrategyGrid.NONE
 
-var bounds: Rect2i
+var grid: StrategyGrid
+var bounds: Rect2i:
+	get: return grid.bounds
 var army: StrategyArmyData
 var route: Array[Vector2i] = []
 var state := State.IDLE
@@ -14,8 +16,9 @@ var fraction := 0.0
 var seconds_per_step: float
 
 
-func _init(size: Vector2i, data: StrategyArmyData, duration: float = 0.18) -> void:
-	bounds = Rect2i(Vector2i.ZERO, size)
+func _init(size: Vector2i, data: StrategyArmyData, duration: float = 0.18,
+		obstacles: Array[Vector2i] = []) -> void:
+	grid = StrategyGrid.new(size, obstacles)
 	army = data
 	seconds_per_step = maxf(0.01, duration)
 
@@ -39,22 +42,22 @@ func today_end() -> Vector2i:
 
 func preview(target: Vector2i) -> bool:
 	cancel()
-	if not bounds.has_point(target) or target == army.cell:
+	route = grid.shortest_path(army.cell, target)
+	if route.is_empty():
 		return false
-	# 均一空地上先横后纵即为四向最短路，任意中间格重建后路径一致。
-	var point := army.cell
-	while point != target:
-		if point.x != target.x:
-			point.x += signi(target.x - point.x)
-		else:
-			point.y += signi(target.y - point.y)
-		route.append(point)
 	state = State.PREVIEW
 	return true
 
 
+func _valid_step() -> bool:
+	return grid.walkable(route[0]) and army.cell.distance_squared_to(route[0]) == 1
+
+
 func confirm() -> bool:
 	if state not in [State.PREVIEW, State.PAUSED] or route.is_empty():
+		return false
+	if not _valid_step():
+		cancel()
 		return false
 	if army.ap < STEP_COST:
 		state = State.PAUSED
@@ -77,9 +80,14 @@ func advance(delta: float) -> void:
 	if state != State.MARCHING:
 		return
 	fraction += maxf(0.0, delta) / seconds_per_step
-	while fraction >= 1.0 and not route.is_empty():
+	while not route.is_empty():
+		if not _valid_step():
+			cancel()
+			return
 		if army.ap < STEP_COST:
 			pause()
+			return
+		if fraction < 1.0:
 			return
 		army.cell = route.pop_front()
 		army.ap -= STEP_COST

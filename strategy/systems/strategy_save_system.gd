@@ -1,9 +1,11 @@
 class_name StrategySaveSystem
 extends RefCounted
 
-## 仅存地图所需的名单与指令，不序列化节点、战斗属性、动画进度或整条路径。
+## 手动档与三个周档共用存取校验，始终按实际保存的地形恢复。
 const SLOT := "user://strategy_s01.json"
-const VERSION := 1
+const MANUAL := 0
+const WEEKLY_SLOTS := 3
+const VERSION := 2
 const MAX_SIDE := 256
 
 var path: String
@@ -14,8 +16,38 @@ func _init(slot: String = SLOT) -> void:
 	path = slot
 
 
+func slot_path(index: int) -> String:
+	if index == MANUAL:
+		return path
+	if index < 1 or index > WEEKLY_SLOTS:
+		return ""
+	return "%s_weekly_%d.json" % [path.get_basename(), index]
+
+
+func has_weekly() -> bool:
+	for index in range(1, WEEKLY_SLOTS + 1):
+		if FileAccess.file_exists(slot_path(index)):
+			return true
+	return false
+
+
+func save_weekly(movement: StrategyMovementSystem, day: int, selected: bool,
+		camera_center: Vector2, zoom: float) -> bool:
+	if not StrategyTurnSystem.starts_new_week(day):
+		error = "尚未到周存档时间"
+		return false
+	# 第 8、15、22 日依次使用槽 1、2、3，第 29 日回到槽 1。
+	var index := 1 + (StrategyTurnSystem.week_for(day) - 2) % WEEKLY_SLOTS
+	return _write(slot_path(index), movement, day, selected, camera_center, zoom)
+
+
 func save_game(movement: StrategyMovementSystem, day: int, selected: bool,
 		camera_center: Vector2, zoom: float) -> bool:
+	return _write(path, movement, day, selected, camera_center, zoom)
+
+
+func _write(destination: String, movement: StrategyMovementSystem, day: int,
+		selected: bool, camera_center: Vector2, zoom: float) -> bool:
 	error = ""
 	var army := movement.army
 	if not army.valid_roster():
@@ -25,15 +57,19 @@ func save_game(movement: StrategyMovementSystem, day: int, selected: bool,
 	var units: Array = []
 	for soldier in roster.units:
 		units.append({"unit_id": soldier.unit_id, "unit_type_id": soldier.unit_type_id})
+	var obstacles: Array = []
+	for cell in movement.grid.blocked:
+		obstacles.append(_pair(cell))
 	var snapshot := {
 		"version": VERSION, "map_size": _pair(movement.bounds.size), "day": day,
+		"blocked_cells": obstacles,
 		"army_id": roster.army_id, "hero_id": roster.hero.hero_id, "hero_name": roster.hero.display_name,
 		"units": units, "cell": _pair(army.cell), "ap": army.ap,
 		"target": null if movement.route.is_empty() else _pair(movement.destination()),
 		"preview": movement.state == StrategyMovementSystem.State.PREVIEW,
 		"selected": selected, "camera": [camera_center.x, camera_center.y, zoom],
 	}
-	var temp := path + ".tmp"
+	var temp := destination + ".tmp"
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
 		error = "无法创建存档"
@@ -47,14 +83,19 @@ func save_game(movement: StrategyMovementSystem, day: int, selected: bool,
 		error = "存档校验失败，原存档未改动"
 		return false
 	# 先写临时文件并读回验证，避免写入中断时截断原档。
-	if DirAccess.rename_absolute(temp, path) != OK:
+	if DirAccess.rename_absolute(temp, destination) != OK:
+		DirAccess.remove_absolute(temp)
 		error = "无法替换存档"
 		return false
 	return true
 
 
-func load_game() -> Dictionary:
-	return _read(path)
+func load_game(index: int = MANUAL) -> Dictionary:
+	var source := slot_path(index)
+	if source.is_empty():
+		error = "不存在的存档槽位"
+		return {}
+	return _read(source)
 
 
 func _read(source: String) -> Dictionary:
@@ -72,14 +113,27 @@ func _read(source: String) -> Dictionary:
 	if status != OK or not json.data is Dictionary:
 		return {}
 	var data: Dictionary = json.data
-	if not _integer(data.get("version"), VERSION, VERSION):
+	if not _integer(data.get("version"), 1, VERSION):
 		error = "不支持此存档版本"
 		return {}
 	if not _point(data.get("map_size"), 1, MAX_SIDE) or not _integer(data.get("day"), 1, 2147483647):
 		return {}
 	var size := _cell(data.map_size)
 	var bounds := Rect2i(Vector2i.ZERO, size)
+	var obstacles: Array[Vector2i] = []
+	# 版本 1 的地图全为平地。禁止将新局的岩壁套到旧档上。
+	if data.version >= 2:
+		if not data.get("blocked_cells") is Array or data.blocked_cells.size() > size.x * size.y:
+			return {}
+		for raw in data.blocked_cells:
+			if not _point(raw, 0, MAX_SIDE) or not bounds.has_point(_cell(raw)):
+				return {}
+			obstacles.append(_cell(raw))
+	var grid := StrategyGrid.new(size, obstacles)
 	if not _point(data.get("cell"), 0, MAX_SIDE) or not bounds.has_point(_cell(data.cell)):
+		return {}
+	if grid.blocked.size() != obstacles.size() or not grid.walkable(_cell(data.cell)):
+		error = "存档地形重复或军团位置不可通行"
 		return {}
 	if not _integer(data.get("ap"), 0, StrategyArmyData.DAILY_AP):
 		return {}
@@ -116,13 +170,15 @@ func _read(source: String) -> Dictionary:
 		if not _point(data.target, 0, MAX_SIDE):
 			return {}
 		target = _cell(data.target)
-		if not bounds.has_point(target) or target == army.cell:
+		if grid.shortest_path(army.cell, target).is_empty():
+			error = "存档中的目的地不可到达"
 			return {}
 	elif data.preview:
 		return {}
 	error = ""
 	return {
 		"size": size, "army": army, "day": int(data.day), "target": target,
+		"blocked_cells": obstacles,
 		"preview": data.preview, "selected": data.selected,
 		"center": Vector2(camera[0], camera[1]), "zoom": float(camera[2]),
 	}

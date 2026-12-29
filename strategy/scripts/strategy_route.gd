@@ -8,6 +8,11 @@ const LATER := Color("#fff8d7")
 
 var movement: StrategyMovementSystem
 var hover := StrategyMovementSystem.NO_CELL
+var _grid: StrategyGrid
+var _origin := StrategyMovementSystem.NO_CELL
+var _steps := -1
+var _shade: Array[Rect2] = []
+var _outline := PackedVector2Array()
 
 
 static func center(cell: Vector2) -> Vector2:
@@ -24,14 +29,28 @@ func set_hover(cell: Vector2i) -> void:
 		queue_redraw()
 
 
+func refresh() -> void:
+	# 鼠标移动只更新高亮。地形、出发格或步数变化时才重新搜索可达区。
+	if _grid != movement.grid or _origin != movement.army.cell or _steps != movement.reachable_steps():
+		_grid = movement.grid
+		_origin = movement.army.cell
+		_steps = movement.reachable_steps()
+		_build_range()
+	queue_redraw()
+
+
 func _draw() -> void:
 	if movement == null:
 		return
-	_draw_range()
+	for rect in _shade:
+		draw_rect(rect, Color("#0f283d55"))
+	if not _outline.is_empty():
+		draw_multiline(_outline, LATER, 2.0, true)
 	if movement.bounds.has_point(hover) and hover != movement.army.cell:
 		var tile := Rect2(Vector2(hover) * CELL, CELL).grow(-3)
-		draw_rect(tile, Color("#fff6bd24"))
-		draw_rect(tile, LATER, false, 2.5)
+		var blocked := movement.grid.blocked.has(hover)
+		draw_rect(tile, Color("#cf3b285c") if blocked else Color("#fff6bd24"))
+		draw_rect(tile, Color("#ff9874") if blocked else LATER, false, 2.5)
 	if movement.route.is_empty():
 		return
 	var from := center(movement.army.cell)
@@ -62,30 +81,29 @@ func _marker(point: Vector2, color: Color) -> void:
 	draw_circle(point, 5, color, true, -1, true)
 
 
-func _draw_range() -> void:
-	# 行区间交集构成曼哈顿可达区域。仅描外轮廓，保持逻辑格隐藏。
-	var size := movement.bounds.size
-	var origin := movement.army.cell
-	var radius := movement.reachable_steps()
-	var previous := Vector2.ZERO
-	for row in range(size.y + 1):
-		var reach := radius - absi(row - origin.y)
-		var span := Vector2.ZERO
-		var y := row * CELL.y
-		if reach >= 0 and row < size.y:
-			span = Vector2(maxi(0, origin.x - reach), mini(size.x, origin.x + reach + 1)) * CELL.x
-			for x in [span.x, span.y]:
-				if x > 0 and x < size.x * CELL.x:
-					draw_line(Vector2(x, y), Vector2(x, y + CELL.y), LATER, 2)
-		if row > 0 and row < size.y and span != previous:
-			if span == Vector2.ZERO or previous == Vector2.ZERO:
-				var end := span + previous
-				draw_line(Vector2(end.x, y), Vector2(end.y, y), LATER, 2)
-			else:
-				for i in 2:
-					draw_line(Vector2(previous[i], y), Vector2(span[i], y), LATER, 2)
-		if row < size.y:
-			var shade := Color("#0f283d55")
-			draw_rect(Rect2(0, y, span.x, CELL.y), shade)
-			draw_rect(Rect2(span.y, y, size.x * CELL.x - span.y, CELL.y), shade)
-		previous = span
+func _build_range() -> void:
+	_shade.clear()
+	_outline.clear()
+	var reached := _grid.reachable(_origin, _steps)
+	var size := _grid.bounds.size
+	# 岩壁可能把同一行分成多个可达区段，将相连的不可达格合并绘制。
+	for y in size.y:
+		var reach := _steps - absi(y - _origin.y)
+		var start := 0
+		for x in range(maxi(0, _origin.x - reach), mini(size.x, _origin.x + reach + 1)):
+			if not reached.has(Vector2i(x, y)):
+				continue
+			if start < x:
+				_shade.append(Rect2(start * CELL.x, y * CELL.y, (x - start) * CELL.x, CELL.y))
+			start = x + 1
+		if start < size.x:
+			_shade.append(Rect2(start * CELL.x, y * CELL.y, (size.x - start) * CELL.x, CELL.y))
+	for cell in reached:
+		for direction in StrategyGrid.DIRECTIONS:
+			var neighbor := cell + direction
+			if reached.has(neighbor) or not _grid.bounds.has_point(neighbor):
+				continue
+			var midpoint := center(cell) + Vector2(direction) * CELL * 0.5
+			var tangent := Vector2(direction).orthogonal() * CELL * 0.5
+			_outline.append(midpoint - tangent)
+			_outline.append(midpoint + tangent)

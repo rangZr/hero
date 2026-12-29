@@ -26,8 +26,8 @@ func _ready() -> void:
 	location = _label(left, 17, PAPER)
 	hover_label = _label(left, 16, Color("#bed5c2"))
 	var right := _panel(1, -20, 22, 54)
-	_button(right, "存档", "save", "保存到战略地图存档  F5")
-	_button(right, "读档", "load", "恢复上次存档  F9")
+	_button(right, "存档", "save", "保存手动档  F5  ·  不影响每周自动档")
+	_button(right, "读档", "load", "选择手动档或每周自动档  ·  F9 优先载入手动档")
 	_button(right, "主菜单", "menu", "退出地图，未保存的进度会丢失")
 	var notice := _panel(0.5, 0, 28, 44)
 	message = _label(notice, 17, GOLD)
@@ -55,7 +55,7 @@ func _ready() -> void:
 	gauge.add_theme_stylebox_override("background", _style(Color("#34483e"), Color.TRANSPARENT, 0))
 	gauge.add_theme_stylebox_override("fill", _style(GOLD, Color.TRANSPARENT, 0))
 	meter.add_child(gauge)
-	var end := _button(row, "结束一日", "end_day", "停在已到达格，次日恢复行动力")
+	var end := _button(row, "结束一日", "end_day", "次日恢复行动力，每满 7 日自动保存")
 	end.custom_minimum_size = Vector2(142, 52)
 	end.add_theme_stylebox_override("normal", _style(Color("#d9b66c"), GOLD, 14))
 	end.add_theme_stylebox_override("hover", _style(Color("#ffdb86"), PAPER, 14))
@@ -71,9 +71,12 @@ func notify(text: String) -> void:
 	notice_timer.start(2.4)
 
 
-func show_hover(cell: Vector2i) -> void:
+func show_hover(cell: Vector2i, blocked: bool = false) -> void:
 	hover_label.visible = cell != StrategyMovementSystem.NO_CELL
 	hover_label.text = "指向 " + _coords(cell) if hover_label.visible else ""
+	if blocked:
+		hover_label.text += "  岩壁 · 不可通行"
+	hover_label.add_theme_color_override("font_color", Color("#ffa78c") if blocked else Color("#bed5c2"))
 	location.get_parent().get_parent().reset_size()
 
 
@@ -86,7 +89,7 @@ func _center_panel(panel: Control) -> void:
 
 func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void:
 	var army := march.army
-	date.text = "第 %d 日" % day
+	date.text = "第 %d 日  ·  第 %d 周" % [day, StrategyTurnSystem.week_for(day)]
 	location.text = "军团  %s" % _coords(army.cell)
 	personnel.text = "1 将  %d 兵" % army.roster.soldier_count()
 	points.text = "行动力     %d / %d" % [army.ap, army.DAILY_AP]

@@ -1,8 +1,18 @@
 class_name StrategyTurnSystem
 extends RefCounted
 
+const DAYS_PER_WEEK := 7
+
 var day := 1
 var _unlocked_at := 0
+
+
+static func week_for(date: int) -> int:
+	return 1 + floori(float(date - 1) / DAYS_PER_WEEK)
+
+
+static func starts_new_week(date: int) -> bool:
+	return date > 1 and (date - 1) % DAYS_PER_WEEK == 0
 
 
 func end_day(movement: StrategyMovementSystem) -> bool:

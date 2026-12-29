@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://strategy/scripts/strategy_map.gd" id="1"]
 [ext_resource type="Script" path="res://strategy/scripts/strategy_meadow.gd" id="2"]
@@ -6,12 +6,17 @@
 [ext_resource type="Script" path="res://strategy/scripts/strategy_army.gd" id="4"]
 [ext_resource type="Script" path="res://strategy/scripts/strategy_camera.gd" id="5"]
 [ext_resource type="Script" path="res://strategy/ui/strategy_hud.gd" id="6"]
+[ext_resource type="Script" path="res://strategy/scripts/strategy_terrain.gd" id="7"]
 
 [node name="StrategyMap" type="Node2D"]
 script = ExtResource("1")
+blocked_cells = Array[Vector2i]([Vector2i(2, 7), Vector2i(3, 7), Vector2i(4, 7), Vector2i(5, 7), Vector2i(6, 7), Vector2i(9, 12), Vector2i(9, 13), Vector2i(9, 14), Vector2i(9, 15), Vector2i(9, 16), Vector2i(19, 4), Vector2i(20, 4), Vector2i(21, 4), Vector2i(19, 5), Vector2i(21, 5), Vector2i(19, 6), Vector2i(20, 6), Vector2i(21, 6)])
 
 [node name="Meadow" type="Node2D" parent="."]
 script = ExtResource("2")
+
+[node name="Terrain" type="Node2D" parent="."]
+script = ExtResource("7")
 
 [node name="Route" type="Node2D" parent="."]
 script = ExtResource("3")

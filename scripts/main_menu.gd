@@ -22,6 +22,7 @@ var quick_totals_breakdown: Label
 var quick_balance: HBoxContainer
 var _leadership_capacity := BattleHeroData.new().effective_leadership()
 var active_battle: BattleScene = null
+var strategy_saves := StrategySaveSystem.new()
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -77,8 +78,9 @@ func _show_home() -> void:
 	var start_button := _button("开始游戏", Vector2(330, 54), true)
 	start_button.pressed.connect(_show_mode_page)
 	menu_box.add_child(start_button)
-	var resume := _button("载入存档", Vector2(330, 54), FileAccess.file_exists("user://strategy_s01.json"))
-	resume.pressed.connect(_open_strategy.bind(true))
+	var can_resume := FileAccess.file_exists(strategy_saves.path) or strategy_saves.has_weekly()
+	var resume := _button("载入存档", Vector2(330, 54), can_resume)
+	resume.pressed.connect(_resume_strategy)
 	menu_box.add_child(resume)
 	menu_box.add_child(_button("设置", Vector2(330, 54), false, "后续接入图像、音频和控制设置"))
 	menu_box.add_child(_button("鸣谢", Vector2(330, 54), false, "后续补充制作人员与素材说明"))
@@ -96,9 +98,22 @@ func _show_home() -> void:
 	preview.custom_minimum_size = Vector2(0, 620)
 	scenery_box.add_child(preview)
 
-func _open_strategy(restore: bool) -> void:
+func _resume_strategy() -> void:
+	if not strategy_saves.has_weekly():
+		_open_strategy(true)
+		return
+	var panel := StrategyLoadPanel.new()
+	add_child(panel)
+	panel.closed.connect(func(slot: int):
+		if slot >= 0:
+			_open_strategy(true, slot))
+	panel.open(strategy_saves)
+
+func _open_strategy(restore: bool, slot: int = StrategySaveSystem.MANUAL) -> void:
 	var map := (load("res://strategy/scenes/strategy_map.tscn") as PackedScene).instantiate()
 	map.set("restore_on_start", restore)
+	map.set("restore_slot", slot)
+	map.set("saves", strategy_saves)
 	get_tree().change_scene_to_node(map)
 
 func _show_mode_page() -> void:
