@@ -161,11 +161,6 @@ func enter_battle() -> void:
 	combat_system.setup(units, current_request.battle_id, battle_world.map_rect())
 	ai_system.setup(units, current_request.armies, battle_world.map_rect())
 	ai_system.set_attack_path_provider(Callable(self, "_build_attack_path"))
-	for army in current_request.armies:
-		for unit in units:
-			if unit.data.is_hero and unit.data.faction_id == army.faction_id:
-				spell_system.configure_hero(unit, army.hero.effective_leadership() if army.hero else 150)
-				break
 	active_formation_id = "square"
 	active_formation_forward = Vector2(0.0, -1.0)
 	active_formation_spacing = DEFAULT_FORMATION_SPACING
@@ -271,7 +266,7 @@ func _spawn_request_units() -> void:
 			var unit_node: BattleUnit = BattleUnitScript.new()
 			unit_node.name = soldier_data[i].unit_id
 			unit_container.add_child(unit_node)
-			unit_node.setup(soldier_data[i], army.control_mode == "player", positions[i] + Vector2(side_offset, 0.0))
+			unit_node.setup(soldier_data[i], army.control_mode == "player", positions[i] + Vector2(side_offset, 0.0), army)
 			unit_node.visible = false
 			units.append(unit_node)
 		if army.hero != null:
@@ -281,7 +276,7 @@ func _spawn_request_units() -> void:
 			hero_node.name = hero_data.unit_id
 			unit_container.add_child(hero_node)
 			var hero_position := Vector2(side_offset, 24.0 if player_side else -24.0)
-			hero_node.setup(hero_data, army.control_mode == "player", hero_position)
+			hero_node.setup(hero_data, army.control_mode == "player", hero_position, army)
 			hero_node.visible = false
 			units.append(hero_node)
 	if unit_batch_renderer != null:
@@ -535,7 +530,7 @@ func _pick_attack_target(world_position: Vector2) -> BattleUnit:
 	var best: BattleUnit = null
 	var best_distance := INF
 	for unit in units:
-		if not unit.is_combat_capable() or unit.regrouping:
+		if unit.controllable or unit.control_mode == "ally_ai" or not unit.is_combat_capable() or unit.regrouping:
 			continue
 		var radius: float = maxf(unit.selection_radius(), ATTACK_TARGET_SNAP_RADIUS)
 		var distance: float = unit.position.distance_to(world_position)
@@ -1181,64 +1176,82 @@ func _process(delta: float) -> void:
 
 func _resolve_runtime_collisions() -> void:
 	runtime_collision_resolution_queued = false
-	if not battle_active or units.size() < 2:
+	var count := units.size()
+	if not battle_active or count < 2:
 		return
 	var map_rect := battle_world.map_rect().grow(-0.8) if battle_world != null else Rect2()
+	# No orders or state transitions occur during these three passes. Read
+	# node properties once and apply the final transforms once, in roster order.
+	var positions := PackedVector2Array()
+	var radii := PackedFloat64Array()
+	var movable := PackedByteArray()
+	positions.resize(count)
+	radii.resize(count)
+	movable.resize(count)
+	for i in range(count):
+		var unit: BattleUnit = units[i]
+		if not is_instance_valid(unit) or unit.collision_radius <= 0.0:
+			continue
+		positions[i] = unit.position
+		radii[i] = unit.collision_radius
+		movable[i] = int(unit.is_commandable() or unit.auto_engage)
+
+	var empty_cell: Array = []
 	for _iteration in range(3):
 		var changed := false
-		var spatial_cells: Dictionary = {}
-		for index in range(units.size()):
-			var indexed_unit: BattleUnit = units[index]
-			if indexed_unit == null or not is_instance_valid(indexed_unit) or indexed_unit.collision_radius <= 0.0:
+		var cells: Dictionary = {}
+		for index in range(count):
+			if radii[index] <= 0.0:
 				continue
-			var indexed_cell := Vector2i(floori(indexed_unit.position.x / RUNTIME_COLLISION_CELL_SIZE), floori(indexed_unit.position.y / RUNTIME_COLLISION_CELL_SIZE))
-			var indexed_bucket: Array = spatial_cells.get(indexed_cell, [])
-			indexed_bucket.append(index)
-			spatial_cells[indexed_cell] = indexed_bucket
-		for i in range(units.size()):
-			var first: BattleUnit = units[i]
-			if first == null or not is_instance_valid(first) or first.collision_radius <= 0.0:
+			var cell := Vector2i((positions[index] / RUNTIME_COLLISION_CELL_SIZE).floor())
+			if not cells.has(cell):
+				cells[cell] = []
+			cells[cell].append(index)
+		for i in range(count):
+			var first_radius := radii[i]
+			if first_radius <= 0.0:
 				continue
-			var first_cell := Vector2i(floori(first.position.x / RUNTIME_COLLISION_CELL_SIZE), floori(first.position.y / RUNTIME_COLLISION_CELL_SIZE))
+			var first_pos := positions[i]
+			var first_cell := Vector2i((first_pos / RUNTIME_COLLISION_CELL_SIZE).floor())
 			for cell_x in range(first_cell.x - 1, first_cell.x + 2):
 				for cell_y in range(first_cell.y - 1, first_cell.y + 2):
-					for j in spatial_cells.get(Vector2i(cell_x, cell_y), []):
-						if int(j) <= i:
+					var neighbors: Array = cells.get(Vector2i(cell_x, cell_y), empty_cell)
+					for j: int in neighbors:
+						if j <= i:
 							continue
-						var second: BattleUnit = units[int(j)]
-						if second == null or not is_instance_valid(second) or second.collision_radius <= 0.0:
+						var offset := positions[j] - first_pos
+						var minimum := first_radius + radii[j] + FORMATION_COLLISION_GAP
+						if absf(offset.x) >= minimum or absf(offset.y) >= minimum:
 							continue
-						var delta := second.position - first.position
-						var distance := delta.length()
-						var minimum_distance := first.collision_radius + second.collision_radius + FORMATION_COLLISION_GAP
-						if distance >= minimum_distance:
+						var distance := offset.length()
+						if distance >= minimum:
 							continue
-						var direction := delta / distance if distance > 0.001 else Vector2.RIGHT.rotated(float(i * 31 + j * 17) * 0.37)
-						var correction := minimum_distance - distance
-						var first_movable := first.is_commandable() or first.auto_engage
-						var second_movable := second.is_commandable() or second.auto_engage
-						if first_movable and second_movable:
-							first.position -= direction * correction * 0.5
-							second.position += direction * correction * 0.5
-						elif first_movable:
-							first.position -= direction * correction
-						elif second_movable:
-							second.position += direction * correction
+						var direction := offset / distance if distance > 0.001 else Vector2.RIGHT.rotated(float(i * 31 + j * 17) * 0.37)
+						var correction := direction * (minimum - distance)
+						if movable[i] == movable[j]:
+							first_pos -= correction * 0.5
+							positions[j] += correction * 0.5
+						elif movable[i]:
+							first_pos -= correction
 						else:
-							first.position -= direction * correction * 0.5
-							second.position += direction * correction * 0.5
+							positions[j] += correction
 						if battle_world != null:
-							if first_movable:
-								first.position.x = clampf(first.position.x, map_rect.position.x, map_rect.end.x)
-								first.position.y = clampf(first.position.y, map_rect.position.y, map_rect.end.y)
-							if second_movable:
-								second.position.x = clampf(second.position.x, map_rect.position.x, map_rect.end.x)
-								second.position.y = clampf(second.position.y, map_rect.position.y, map_rect.end.y)
-						first.z_index = int(1000 - first.position.y * 10.0)
-						second.z_index = int(1000 - second.position.y * 10.0)
+							if movable[i]:
+								first_pos = first_pos.clamp(map_rect.position, map_rect.end)
+							if movable[j]:
+								positions[j] = positions[j].clamp(map_rect.position, map_rect.end)
 						changed = true
+			positions[i] = first_pos
 		if not changed:
 			break
+
+	for i in range(count):
+		if radii[i] <= 0.0:
+			continue
+		var unit: BattleUnit = units[i]
+		if positions[i] != unit.position:
+			unit.position = positions[i]
+			unit.z_index = int(1000 - unit.position.y * 10.0)
 	_settle_formation_groups()
 
 func _settle_formation_groups() -> void:
@@ -1291,6 +1304,8 @@ func navigate_from_minimap(minimap_position: Vector2, minimap_size: Vector2) -> 
 func get_minimap_units() -> Array:
 	var result: Array = []
 	for unit in units:
+		if not unit.is_alive():
+			continue
 		result.append({
 			"position": unit.position,
 			"color": unit.faction_color,

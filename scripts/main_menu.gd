@@ -4,16 +4,23 @@ extends Control
 const BattleSceneScript = preload("res://scripts/battle_scene.gd")
 
 const UNIT_DEFINITIONS: Dictionary = {
-	"hero": {"label": "英雄", "cost": 0, "description": "每军必须保留一名英雄"},
-	"melee": {"label": "近战士兵", "cost": 1, "description": "普通近战单位"},
-	"ranged": {"label": "远程士兵", "cost": 3, "description": "40 米直接伤害，没有弹道表现"},
+	"hero": {"label": "英雄", "description": "每支参战军团配备一名英雄"},
+	"melee": {"label": "近战士兵", "type_id": "militia", "description": "普通近战单位"},
+	"ranged": {"label": "远程士兵", "type_id": "ranged", "description": "射程 40 米"},
 }
+const ARMY_NAMES := {"enemy": "敌军", "player": "我军", "ally": "友军"}
 
 var page_layer: Control
 var quick_armies: Dictionary = {}
 var quick_count_labels: Dictionary = {}
 var quick_summary_labels: Dictionary = {}
 var quick_status_label: Label
+var quick_army_scroll: ScrollContainer
+var quick_ally_toggle: CheckButton
+var quick_totals_label: Label
+var quick_totals_breakdown: Label
+var quick_balance: HBoxContainer
+var _leadership_capacity := BattleHeroData.new().effective_leadership()
 var active_battle: BattleScene = null
 
 func _ready() -> void:
@@ -36,6 +43,7 @@ func _reset_quick_armies() -> void:
 	quick_armies = {
 		"enemy": {"hero": 1, "melee": 24, "ranged": 0},
 		"player": {"hero": 1, "melee": 24, "ranged": 0},
+		"ally": {"hero": 0, "melee": 0, "ranged": 0},
 	}
 
 func _clear_page() -> void:
@@ -47,6 +55,11 @@ func _clear_page() -> void:
 	quick_count_labels.clear()
 	quick_summary_labels.clear()
 	quick_status_label = null
+	quick_army_scroll = null
+	quick_ally_toggle = null
+	quick_totals_label = null
+	quick_totals_breakdown = null
+	quick_balance = null
 
 func _show_home() -> void:
 	_clear_page()
@@ -119,30 +132,57 @@ func _show_mode_page() -> void:
 
 func _show_quick_battle() -> void:
 	_clear_page()
-	var header := _panel(Rect2(40, 24, 1520, 64), Color("#202d27"), Color("#b99e55"), 10)
+	var header := _panel(Rect2(40, 24, 1520, 76), Color("#202d27"), Color("#b99e55"), 10)
 	page_layer.add_child(header)
-	var header_box := _hbox(header, 18)
-	header_box.add_child(_label("快速战斗", 28, Color("#e8d98e")))
-	header_box.add_child(_label("配置测试军队后直接进入 B01-B05 战斗模块", 16, Color("#b7d892")))
+	var header_box := _hbox(header, 24)
+	header_box.add_child(_line("快速战斗", 28, Color("#e8d98e")))
+	header_box.add_child(_line("向下滚动左侧列表配置友军  ·  点击数量可直接输入", 16, Color("#b7d892")))
 
-	var enemy_panel := _panel(Rect2(40, 108, 790, 310), Color("#2b1e22"), Color("#c56c69"), 12)
-	page_layer.add_child(enemy_panel)
-	_build_army_editor(enemy_panel, "enemy", "敌方单位", Color("#e8a19b"))
-	var player_panel := _panel(Rect2(40, 442, 790, 310), Color("#1d2936"), Color("#6f9fdb"), 12)
-	page_layer.add_child(player_panel)
-	_build_army_editor(player_panel, "player", "我方单位", Color("#a8c9ff"))
+	quick_army_scroll = ScrollContainer.new()
+	quick_army_scroll.name = "QuickArmyList"
+	quick_army_scroll.position = Vector2(40, 118)
+	quick_army_scroll.size = Vector2(804, 732)
+	quick_army_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	quick_army_scroll.follow_focus = true
+	quick_army_scroll.scroll_vertical_custom_step = 56
+	page_layer.add_child(quick_army_scroll)
+	var list := _vbox(quick_army_scroll, 16)
+	_build_army_editor(list, "enemy", "敌方单位", Color("#e8a19b"), Color("#2b1e22"), Color("#c56c69"))
+	_build_army_editor(list, "player", "我方单位", Color("#a8c9ff"), Color("#1d2936"), Color("#6f9fdb"))
+	_build_army_editor(list, "ally", "友军单位", Color("#8de3ba"), Color("#19332a"), Color("#53ae86"))
 
-	var advanced := _panel(Rect2(870, 108, 690, 644), Color("#17231e"), Color("#657c68"), 12)
+	var overview := _panel(Rect2(870, 118, 690, 278), Color("#17231e"), Color("#657c68"), 12)
+	page_layer.add_child(overview)
+	var box := _vbox(overview, 14)
+	box.add_child(_line("参战概览", 23, Color("#e8d98e")))
+	quick_totals_label = _line("", 26, Color("#e8eadf"))
+	box.add_child(quick_totals_label)
+	quick_balance = _hbox(box, 2)
+	quick_balance.custom_minimum_size.y = 10
+	var colors := {"player": BattleUnit.PLAYER_COLOR, "ally": BattleUnit.ALLY_COLOR, "enemy": BattleUnit.ENEMY_COLOR}
+	for side: String in colors:
+		var segment := ColorRect.new()
+		segment.name = side
+		segment.color = colors[side]
+		segment.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		quick_balance.add_child(segment)
+	quick_totals_breakdown = _line("", 16, Color("#c9d7cb"))
+	box.add_child(quick_totals_breakdown)
+	box.add_child(_line("友军由 AI 独立指挥，与我军共同对敌。", 16, Color("#8de3ba")))
+
+	var advanced := _panel(Rect2(870, 414, 690, 338), Color("#17231e"), Color("#657c68"), 12)
 	page_layer.add_child(advanced)
 	var advanced_box := _vbox(advanced, 16)
-	advanced_box.add_child(_label("高级设置", 26, Color("#e8d98e")))
-	advanced_box.add_child(_label("待定，先不做", 17, Color("#d4ddd0")))
-	advanced_box.add_child(_label("预留地图、天气、阵营、AI 难度、随机种子和战斗规则入口。", 15, Color("#aebdb1")))
-	var advanced_space := ColorRect.new()
-	advanced_space.color = Color("#203229")
-	advanced_space.custom_minimum_size = Vector2(0, 430)
-	advanced_box.add_child(advanced_space)
+	advanced_box.add_child(_line("高级设置", 23, Color("#e8d98e")))
+	advanced_box.add_child(_line("战场    平坦草地", 18, Color("#d4ddd0")))
+	advanced_box.add_child(_label("地图、天气、AI 难度与其他规则将在后续开放。", 15, Color("#aebdb1")))
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	advanced_box.add_child(spacer)
+	advanced_box.add_child(_line("配兵规则", 18, Color("#e8d98e")))
+	advanced_box.add_child(_label("每军独立核算领导力。英雄不占点，输入超额数量时自动取当前可用的最大值。", 16, Color("#c9d7cb")))
 
+	# Starting and leaving a battle stay accessible at every scroll position.
 	var bottom := _hbox(null, 14)
 	bottom.position = Vector2(870, 780)
 	bottom.size = Vector2(690, 70)
@@ -153,115 +193,178 @@ func _show_quick_battle() -> void:
 	var back := _button("返回", Vector2(180, 58), true)
 	back.pressed.connect(_show_mode_page)
 	bottom.add_child(back)
-	quick_status_label = _label("", 15, Color("#e6a64d"))
+	quick_status_label = _label("", 15, Color("#e6b968"))
 	quick_status_label.custom_minimum_size = Vector2(270, 58)
-	quick_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	quick_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	bottom.add_child(quick_status_label)
 	_refresh_quick_counts()
 
-func _build_army_editor(parent: PanelContainer, side: String, title: String, title_color: Color) -> void:
-	var box := _vbox(parent, 12)
-	box.add_child(_label(title, 24, title_color))
-	var summary := _label("", 15, Color("#d4ddd0"))
+func _line(value: String, font_size: int, color: Color) -> Label:
+	var label := _label(value, font_size, color)
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	return label
+
+func _build_army_editor(list: VBoxContainer, side: String, title: String, title_color: Color, background: Color, border: Color) -> void:
+	var panel := _panel(Rect2(), background, border, 12)
+	panel.name = "Army_" + side
+	panel.custom_minimum_size.y = 304
+	list.add_child(panel)
+	var box := _vbox(panel, 12)
+	var header := _hbox(box, 12)
+	var heading := _line(title, 23, title_color)
+	heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(heading)
+	if side == "ally":
+		quick_ally_toggle = CheckButton.new()
+		quick_ally_toggle.name = "AllyParticipation"
+		quick_ally_toggle.text = "友军参战"
+		quick_ally_toggle.tooltip_text = "关闭后保留配兵数量，本场不派出友军。"
+		quick_ally_toggle.toggled.connect(_set_ally_enabled)
+		header.add_child(quick_ally_toggle)
+	else:
+		header.add_child(_line("玩家指挥" if side == "player" else "AI 指挥", 15, title_color))
+	var summary := _line("", 15, Color("#d4ddd0"))
 	quick_summary_labels[side] = summary
 	box.add_child(summary)
-	for key in ["hero", "melee", "ranged"]:
-		var row := _hbox(null, 10)
-		row.custom_minimum_size = Vector2(0, 54)
+	for key: String in ["hero", "melee", "ranged"]:
+		var row := _hbox(box, 10)
+		row.custom_minimum_size.y = 48
 		var definition: Dictionary = UNIT_DEFINITIONS[key]
-		var name_label := _label(str(definition.label), 18, Color("#e8eadf"))
-		name_label.custom_minimum_size = Vector2(0, 42)
-		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		name_label.tooltip_text = str(definition.description)
+		var name_label := _line(definition.label, 18, Color("#e8eadf"))
+		name_label.custom_minimum_size.x = 105
+		name_label.tooltip_text = definition.description
 		row.add_child(name_label)
-		var minus := _button("−", Vector2(42, 42), true)
-		minus.pressed.connect(func(): _adjust_army(side, key, -1))
-		row.add_child(minus)
-		var count_field := LineEdit.new()
-		count_field.text = "0"
-		count_field.custom_minimum_size = Vector2(64, 42)
-		count_field.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		count_field.add_theme_font_size_override("font_size", 19)
-		count_field.add_theme_color_override("font_color", title_color)
-		count_field.tooltip_text = "直接输入数量，领导力不足时会自动限制到合法最大值"
-		count_field.max_length = 6
-		count_field.editable = key != "hero"
-		count_field.text_submitted.connect(func(value: String): _commit_army_count(side, key, value))
-		count_field.focus_exited.connect(func(): _commit_army_count(side, key, count_field.text))
-		quick_count_labels[side + "_" + key] = count_field
-		row.add_child(count_field)
-		var plus := _button("+", Vector2(42, 42), true)
-		plus.pressed.connect(func(): _adjust_army(side, key, 1))
-		row.add_child(plus)
-		box.add_child(row)
+		var note := _line("随军 1 名 · 不占点" if key == "hero" else "每人占 %d 点" % _unit_cost(key), 14, Color("#afc1b4"))
+		note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(note)
+		_add_count_button(row, side, key, -1)
+		var field := LineEdit.new()
+		field.name = side + "_" + key
+		field.custom_minimum_size = Vector2(90, 42)
+		field.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		field.add_theme_font_size_override("font_size", 19)
+		field.add_theme_color_override("font_color", title_color)
+		field.max_length = 6
+		field.editable = key != "hero"
+		if field.editable:
+			field.tooltip_text = "可直接输入人数，超额时自动调整到可用最大值"
+			field.select_all_on_focus = true
+			field.text_submitted.connect(func(value: String): _commit_army_count(side, key, value))
+			field.focus_exited.connect(func():
+				if field.text != str(quick_armies[side][key]):
+					_commit_army_count(side, key, field.text))
+		else:
+			field.focus_mode = Control.FOCUS_NONE
+			field.tooltip_text = definition.description
+		quick_count_labels[field.name] = field
+		row.add_child(field)
+		_add_count_button(row, side, key, 1)
 
-func _adjust_army(side: String, unit_key: String, delta: int) -> void:
-	var current: int = int(quick_armies[side][unit_key])
-	var next_value: int = current + delta
-	if unit_key == "hero":
-		next_value = clampi(next_value, 1, 1)
-	else:
-		next_value = maxi(0, next_value)
-		var cost: int = int(UNIT_DEFINITIONS[unit_key].cost)
-		var leadership: int = _leadership_used(side)
-		if delta > 0 and leadership + cost > 150:
-			quick_status_label.text = ("敌军" if side == "enemy" else "我军") + "领导力已达到 150 点"
-			return
-	quick_armies[side][unit_key] = next_value
+func _add_count_button(row: HBoxContainer, side: String, key: String, delta: int) -> void:
+	if key == "hero":
+		var gap := Control.new()
+		gap.custom_minimum_size.x = 46
+		row.add_child(gap)
+		return
+	var button := _button("+" if delta > 0 else "−", Vector2(46, 42), true)
+	for state in ["normal", "hover", "pressed"]:
+		var style := button.get_theme_stylebox(state)
+		style.content_margin_top = 4
+		style.content_margin_bottom = 4
+		style.content_margin_left = 8
+		style.content_margin_right = 8
+	button.pressed.connect(_adjust_army.bind(side, key, delta))
+	row.add_child(button)
+
+func _unit_cost(key: String) -> int:
+	return int(BattleUnitData.KNOWN_UNIT_TYPES[UNIT_DEFINITIONS[key].type_id].leadership_cost)
+
+func _set_ally_enabled(enabled: bool) -> void:
+	# Each active army has one hero. Keep the draft when the ally sits out.
+	quick_armies.ally.hero = 1 if enabled else 0
+	if quick_status_label != null:
+		quick_status_label.text = ""
 	_refresh_quick_counts()
 
+func _adjust_army(side: String, unit_key: String, delta: int) -> void:
+	var value: int = int(quick_armies[side][unit_key]) + delta
+	_commit_army_count(side, unit_key, str(value))
+
 func _commit_army_count(side: String, unit_key: String, raw_value: String) -> void:
-	if unit_key == "hero":
-		quick_armies[side][unit_key] = 1
-		_refresh_quick_counts()
-		return
 	var requested := maxi(0, int(raw_value.strip_edges()))
-	var cost: int = int(UNIT_DEFINITIONS[unit_key].cost)
-	var current := int(quick_armies[side][unit_key])
-	var other_leadership := _leadership_used(side) - current * cost
-	var maximum := requested if cost <= 0 else maxi(0, int(floor(float(150 - other_leadership) / float(cost))))
+	if unit_key == "hero":
+		if side == "ally":
+			_set_ally_enabled(requested > 0)
+		return
+	var cost := _unit_cost(unit_key)
+	var other_leadership := _leadership_used(side) - int(quick_armies[side][unit_key]) * cost
+	var maximum := maxi(0, floori(float(_leadership_capacity - other_leadership) / cost))
 	var accepted := mini(requested, maximum)
 	quick_armies[side][unit_key] = accepted
-	if accepted != requested and quick_status_label != null:
-		quick_status_label.text = ("敌军" if side == "enemy" else "我军") + "已按领导力限制为 %d 名" % accepted
+	if side == "ally" and accepted > 0:
+		quick_armies.ally.hero = 1
+	if quick_status_label != null:
+		quick_status_label.text = "%s已按领导力限制为 %d 名" % [ARMY_NAMES[side], accepted] if accepted < requested else ""
 	_refresh_quick_counts()
 
 func _leadership_used(side: String) -> int:
-	return int(quick_armies[side].melee) + int(quick_armies[side].ranged) * 3
+	return int(quick_armies[side].melee) * _unit_cost("melee") + int(quick_armies[side].ranged) * _unit_cost("ranged")
+
+func _army_total(side: String) -> int:
+	var draft: Dictionary = quick_armies[side]
+	return int(draft.hero) + int(draft.melee) + int(draft.ranged) if draft.hero else 0
 
 func _refresh_quick_counts() -> void:
-	for side in ["enemy", "player"]:
-		for key in ["hero", "melee", "ranged"]:
-			var label = quick_count_labels.get(side + "_" + key)
-			if label != null:
-				label.text = str(quick_armies[side][key])
-		var leadership: int = int(quick_armies[side].melee) + int(quick_armies[side].ranged) * 3
-		var total: int = int(quick_armies[side].hero) + int(quick_armies[side].melee) + int(quick_armies[side].ranged)
+	for side: String in ARMY_NAMES:
+		var draft: Dictionary = quick_armies[side]
+		for key: String in UNIT_DEFINITIONS:
+			var field: LineEdit = quick_count_labels.get(side + "_" + key)
+			if field != null:
+				field.text = str(draft[key])
 		var summary: Label = quick_summary_labels.get(side)
 		if summary != null:
-			summary.text = "共 %d 人 · 领导力 %d / 150 · 近战 %d · 远程 %d" % [total, leadership, int(quick_armies[side].melee), int(quick_armies[side].ranged)]
+			if not draft.hero and draft.melee + draft.ranged > 0:
+				summary.text = "未参战 · 已保留近战 %d、远程 %d，打开开关即可恢复" % [draft.melee, draft.ranged]
+			elif not draft.hero:
+				summary.text = "未参战 · 添加士兵自动配备 1 名英雄，也可打开开关单独派出英雄"
+			else:
+				summary.text = "共 %d 人   ·   领导力 %d / %d   ·   近战 %d   ·   远程 %d" % [_army_total(side), _leadership_used(side), _leadership_capacity, draft.melee, draft.ranged]
+	if quick_ally_toggle != null:
+		quick_ally_toggle.set_pressed_no_signal(quick_armies.ally.hero > 0)
+	if quick_totals_label != null:
+		var friendly := _army_total("player") + _army_total("ally")
+		var enemies := _army_total("enemy")
+		quick_totals_label.text = "我方合计 %d 人     对     敌方 %d 人" % [friendly, enemies]
+		for segment: ColorRect in quick_balance.get_children():
+			var count := _army_total(segment.name)
+			segment.visible = count > 0
+			segment.size_flags_stretch_ratio = maxf(1.0, count)
+			segment.tooltip_text = "%s %d 人" % [ARMY_NAMES[segment.name], count]
+		quick_totals_breakdown.text = "我军 %d 人   ·   友军 %d 人   ·   全场 %d 人" % [_army_total("player"), _army_total("ally"), friendly + enemies]
 
 func _build_quick_request() -> BattleRequest:
 	var request := BattleRequest.new("QUICK-%d" % Time.get_ticks_msec(), Time.get_ticks_msec())
 	request.map_size = Vector2(64.0, 64.0)
 	request.source = "quick_battle_setup"
-	request.armies.append(_build_quick_army("player", "player", "我方旗将"))
-	request.armies.append(_build_quick_army("enemy", "enemy_ai", "敌方旗将"))
+	request.armies.append(_build_quick_army("player", "player", "我方旗将", "player"))
+	request.armies.append(_build_quick_army("enemy", "enemy_ai", "敌方旗将", "enemy"))
+	if quick_armies.ally.hero > 0:
+		request.armies.append(_build_quick_army("ally", "ally_ai", "友军旗将", "player"))
 	var validation := request.validate()
 	if not validation.valid:
 		quick_status_label.text = "配置无效\n" + "\n".join(validation.errors)
 		return null
 	return request
 
-func _build_quick_army(faction: String, control_mode: String, hero_name: String) -> BattleArmyData:
-	var side: Dictionary = quick_armies[faction]
-	var hero := BattleHeroData.new("quick_%s_hero" % faction, hero_name, faction)
-	var army := BattleArmyData.new("quick_%s_army" % faction, faction, control_mode, hero)
-	for index in range(int(side.melee)):
-		army.units.append(BattleUnitData.new("quick_%s_melee_%03d" % [faction, index + 1], "militia", faction))
-	for index in range(int(side.ranged)):
-		army.units.append(BattleUnitData.new("quick_%s_ranged_%03d" % [faction, index + 1], "ranged", faction))
+func _build_quick_army(side: String, control_mode: String, hero_name: String, faction: String) -> BattleArmyData:
+	var draft: Dictionary = quick_armies[side]
+	var hero := BattleHeroData.new("quick_%s_hero" % side, hero_name, faction)
+	var army := BattleArmyData.new("quick_%s_army" % side, faction, control_mode, hero)
+	for key: String in ["melee", "ranged"]:
+		for index in range(int(draft[key])):
+			var id := "quick_%s_%s_%03d" % [side, key, index + 1]
+			army.units.append(BattleUnitData.new(id, UNIT_DEFINITIONS[key].type_id, faction))
 	return army
 
 func _start_quick_battle() -> void:

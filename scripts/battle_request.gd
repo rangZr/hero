@@ -35,9 +35,15 @@ func duplicate_data(new_id: String = "") -> BattleRequest:
 func validate() -> Dictionary:
 	var errors: Array[String] = []
 	var seen_ids: Dictionary = {}
+	var seen_armies: Dictionary = {}
 	if armies.is_empty():
 		errors.append("参战名单为空")
 	for army in armies:
+		if army.army_id.strip_edges().is_empty():
+			errors.append("缺少军团编号")
+		elif seen_armies.has(army.army_id):
+			errors.append("军团编号重复：" + army.army_id)
+		seen_armies[army.army_id] = true
 		if army.hero == null:
 			errors.append("军队 %s 缺少英雄" % army.army_id)
 		else:
@@ -75,6 +81,7 @@ func leadership_report() -> Array[Dictionary]:
 		report.append({
 			"army_id": army.army_id,
 			"faction_id": army.faction_id,
+			"control_mode": army.control_mode,
 			"used": army.leadership_used(),
 			"capacity": army.hero.effective_leadership() if army.hero else 0,
 			"soldiers": army.soldier_count(),

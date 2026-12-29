@@ -7,6 +7,12 @@ extends Node2D
 signal state_changed(unit: BattleUnit)
 
 var data: BattleUnitData
+# Armies can share a combat faction without sharing command or hero abilities.
+var army_id: String = ""
+var control_mode: String = ""
+const PLAYER_COLOR := Color("#4d8cff")
+const ALLY_COLOR := Color("#65e66e")
+const ENEMY_COLOR := Color("#e05252")
 var controllable: bool = false
 var selected: bool = false
 var hovered: bool = false
@@ -46,10 +52,12 @@ var _pulse: float = 0.0
 var _visual_refresh_timer: float = 0.0
 const MOVEMENT_VISUAL_REFRESH_INTERVAL: float = 1.0 / 30.0
 
-func setup(unit_data: BattleUnitData, can_control: bool, start_position: Vector2) -> void:
+func setup(unit_data: BattleUnitData, can_control: bool, start_position: Vector2, army: BattleArmyData = null) -> void:
 	data = unit_data
 	model_id = unit_data.model_id
-	controllable = can_control
+	army_id = army.army_id if army != null else data.faction_id
+	control_mode = army.control_mode if army != null else ""
+	controllable = control_mode == "player" if army != null else can_control
 	position = start_position
 	base_collision_radius = maxf(unit_data.collision_radius, 0.45)
 	collision_radius = base_collision_radius
@@ -79,7 +87,9 @@ func setup(unit_data: BattleUnitData, can_control: bool, start_position: Vector2
 	route_time = 0.0
 	regroup_time = 0.0
 	_visual_refresh_timer = 0.0
-	faction_color = Color("#4d8cff") if data.faction_id == "player" else Color("#e05252")
+	faction_color = PLAYER_COLOR if controllable else ENEMY_COLOR
+	if control_mode == "ally_ai":
+		faction_color = ALLY_COLOR
 	z_index = int(1000 - position.y * 10.0)
 	queue_redraw()
 
@@ -265,7 +275,7 @@ func clear_move_waypoints() -> void:
 	queue_redraw()
 
 func set_attack_target(target: BattleUnit) -> void:
-	if not is_commandable() or target == null or not target.is_alive():
+	if not is_commandable() or target == null or not target.is_alive() or target.data.faction_id == data.faction_id:
 		return
 	formation_target = Vector2.INF
 	formation_group_id = -1
@@ -380,7 +390,7 @@ func _draw() -> void:
 		if command_radius > 0.0 and is_combat_capable():
 			draw_arc(Vector2.ZERO, command_radius, 0.0, TAU, 96, Color(0.95, 0.82, 0.32, 0.18), 0.045)
 		draw_circle(Vector2.ZERO, 0.42, Color("#f3cf68"))
-		draw_circle(Vector2.ZERO, 0.31, body_color.darkened(0.15))
+		draw_circle(Vector2.ZERO, 0.31, body_color if control_mode == "ally_ai" else body_color.darkened(0.15))
 		draw_line(Vector2(0.22, -0.28), Vector2(0.22, -1.22), Color("#e6d6a8"), 0.08)
 		draw_colored_polygon(PackedVector2Array([Vector2(0.22, -1.2), Vector2(0.72, -1.02), Vector2(0.22, -0.84)]), body_color)
 	else:

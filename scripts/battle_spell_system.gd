@@ -23,93 +23,91 @@ const SPELLS: Dictionary = {
 }
 
 var units: Array = []
-var heroes_by_faction: Dictionary = {}
-var spirit_by_faction: Dictionary = {}
-var cooldowns_by_faction: Dictionary = {}
+var heroes_by_army: Dictionary = {}
+var spirit_by_army: Dictionary = {}
+var cooldowns_by_army: Dictionary = {}
+var _default_army_by_faction: Dictionary = {}
 var events: Array[Dictionary] = []
 var elapsed: float = 0.0
 var spirit_timer: float = 0.0
 
 func setup(unit_array: Array, army_array: Array = []) -> void:
 	units = unit_array
-	heroes_by_faction.clear()
-	spirit_by_faction.clear()
-	cooldowns_by_faction.clear()
+	heroes_by_army.clear()
+	spirit_by_army.clear()
+	cooldowns_by_army.clear()
+	_default_army_by_faction.clear()
 	events.clear()
 	elapsed = 0.0
 	spirit_timer = 0.0
-	var starting_spirit_by_faction: Dictionary = {}
-	for army in army_array:
-		starting_spirit_by_faction[army.faction_id] = clampf(float(army.battle_spirit), 0.0, float(army.battle_spirit_max))
-	for unit in units:
+	var leadership: Dictionary = {}
+	for army: BattleArmyData in army_array:
+		# The original faction API resolves to the player's own army, even
+		# if the provider put its AI ally first in the request.
+		if army.control_mode == "player" or not _default_army_by_faction.has(army.faction_id):
+			_default_army_by_faction[army.faction_id] = army.army_id
+		spirit_by_army[army.army_id] = clampf(army.battle_spirit, 0.0, army.battle_spirit_max)
+		cooldowns_by_army[army.army_id] = {}
+		if army.hero != null:
+			leadership[army.army_id] = army.hero.effective_leadership()
+	for unit: BattleUnit in units:
+		var army_id := _army_key(unit.army_id)
 		if unit.data.is_hero:
-			var hero_list: Array = heroes_by_faction.get(unit.data.faction_id, [])
-			if unit not in hero_list:
-				hero_list.append(unit)
-			heroes_by_faction[unit.data.faction_id] = hero_list
-			# BattleScene calls configure_hero with the request's effective leadership.
-			# The fallback keeps standalone tests useful when no request is present.
-			unit.command_radius = 17.5
-		if not spirit_by_faction.has(unit.data.faction_id):
-			spirit_by_faction[unit.data.faction_id] = float(starting_spirit_by_faction.get(unit.data.faction_id, STARTING_SPIRIT))
-			cooldowns_by_faction[unit.data.faction_id] = {}
+			configure_hero(unit, int(leadership.get(army_id, 150)))
+		if not spirit_by_army.has(army_id):
+			spirit_by_army[army_id] = STARTING_SPIRIT
+			cooldowns_by_army[army_id] = {}
 
 func configure_hero(hero_unit: BattleUnit, effective_leadership: int) -> void:
 	if hero_unit == null:
 		return
 	hero_unit.command_radius = 10.0 + float(maxi(0, effective_leadership)) / 20.0
-	var hero_list: Array = heroes_by_faction.get(hero_unit.data.faction_id, [])
-	if hero_unit not in hero_list:
-		hero_list.append(hero_unit)
-	heroes_by_faction[hero_unit.data.faction_id] = hero_list
+	heroes_by_army[_army_key(hero_unit.army_id)] = hero_unit
+
+func _army_key(army_or_faction: String) -> String:
+	return str(_default_army_by_faction.get(army_or_faction, army_or_faction))
 
 func tick(delta: float, battle_running: bool) -> void:
 	if delta <= 0.0:
 		return
-	for faction_id in cooldowns_by_faction.keys():
-		var faction_cooldowns: Dictionary = cooldowns_by_faction[faction_id]
-		for spell_id in faction_cooldowns.keys():
-			faction_cooldowns[spell_id] = maxf(0.0, float(faction_cooldowns[spell_id]) - delta)
+	for army_cooldowns: Dictionary in cooldowns_by_army.values():
+		for spell_id in army_cooldowns.keys():
+			army_cooldowns[spell_id] = maxf(0.0, float(army_cooldowns[spell_id]) - delta)
 	if not battle_running:
 		return
 	elapsed += delta
 	spirit_timer += delta
 	while spirit_timer >= SPIRIT_INTERVAL:
 		spirit_timer -= SPIRIT_INTERVAL
-		for faction_id in spirit_by_faction.keys():
-			spirit_by_faction[faction_id] = minf(MAX_SPIRIT, float(spirit_by_faction[faction_id]) + SPIRIT_GAIN)
-			events.append({"type": "battle_spirit_gain", "amount": SPIRIT_GAIN, "time": elapsed})
+		for army_id in spirit_by_army.keys():
+			spirit_by_army[army_id] = minf(MAX_SPIRIT, float(spirit_by_army[army_id]) + SPIRIT_GAIN)
+			events.append({"type": "battle_spirit_gain", "army_id": army_id, "amount": SPIRIT_GAIN, "time": elapsed})
 
 func get_battle_spirit(faction_id: String = "player") -> float:
-	return float(spirit_by_faction.get(faction_id, 0.0))
+	return float(spirit_by_army.get(_army_key(faction_id), 0.0))
 
 func get_cooldown(spell_id: String, faction_id: String = "player") -> float:
-	var faction_cooldowns: Dictionary = cooldowns_by_faction.get(faction_id, {})
-	return float(faction_cooldowns.get(spell_id, 0.0))
+	var army_cooldowns: Dictionary = cooldowns_by_army.get(_army_key(faction_id), {})
+	return float(army_cooldowns.get(spell_id, 0.0))
 
 func get_spell_info(spell_id: String) -> Dictionary:
 	return SPELLS.get(spell_id, {})
 
 func get_caster(faction_id: String = "player") -> BattleUnit:
-	var hero_list: Array = heroes_by_faction.get(faction_id, [])
-	for hero in hero_list:
-		if hero != null and is_instance_valid(hero) and hero.is_combat_capable() and not hero.routed and not hero.regrouping:
-			return hero
+	var hero: BattleUnit = heroes_by_army.get(_army_key(faction_id))
+	if is_instance_valid(hero) and hero.is_combat_capable() and not hero.routed and not hero.regrouping:
+		return hero
 	return null
 
 func caster_is_available(faction_id: String = "player") -> bool:
-	var hero := get_caster(faction_id)
-	return hero != null and hero.is_combat_capable() and not hero.routed and not hero.regrouping
+	return get_caster(faction_id) != null
 
 func morale_loss_multiplier(unit: BattleUnit) -> float:
 	if unit == null or unit.data == null or unit.data.is_hero:
 		return 1.0
-	var hero_list: Array = heroes_by_faction.get(unit.data.faction_id, [])
-	for hero in hero_list:
-		if hero == null or not is_instance_valid(hero) or not hero.is_combat_capable() or hero.routed or hero.regrouping:
-			continue
-		if hero.position.distance_to(unit.position) <= hero.command_radius:
-			return 0.85
+	var hero := get_caster(unit.army_id)
+	if hero != null and hero.position.distance_to(unit.position) <= hero.command_radius:
+		return 0.85
 	return 1.0
 
 func valid_targets(spell_id: String, faction_id: String, target_position: Vector2) -> Array:
@@ -119,7 +117,7 @@ func valid_targets(spell_id: String, faction_id: String, target_position: Vector
 	var hero := get_caster(faction_id)
 	var radius: float = float(SPELLS[spell_id].radius)
 	for unit in units:
-		if unit.data.faction_id != faction_id or unit.data.is_hero:
+		if unit.army_id != hero.army_id or unit.data.is_hero:
 			continue
 		if not unit.is_combat_capable() or unit.scattered:
 			continue
@@ -158,10 +156,9 @@ func cast(spell_id: String, faction_id: String, target_position: Vector2) -> Dic
 	if not bool(check.valid):
 		return check
 	var info: Dictionary = SPELLS[spell_id]
-	spirit_by_faction[faction_id] = maxf(0.0, get_battle_spirit(faction_id) - float(info.cost))
-	var faction_cooldowns: Dictionary = cooldowns_by_faction.get(faction_id, {})
-	faction_cooldowns[spell_id] = float(info.cooldown)
-	cooldowns_by_faction[faction_id] = faction_cooldowns
+	var army_id := _army_key(faction_id)
+	spirit_by_army[army_id] = maxf(0.0, get_battle_spirit(faction_id) - float(info.cost))
+	cooldowns_by_army[army_id][spell_id] = float(info.cooldown)
 	var targets: Array = check.targets
 	if spell_id == "rally":
 		_apply_rally(targets)
@@ -170,7 +167,8 @@ func cast(spell_id: String, faction_id: String, target_position: Vector2) -> Dic
 	var event := {
 		"type": "spell_cast",
 		"spell_id": spell_id,
-		"faction_id": faction_id,
+		"army_id": army_id,
+		"faction_id": get_caster(faction_id).data.faction_id,
 		"target_position": target_position,
 		"target_ids": _unit_ids(targets),
 		"cost": float(info.cost),

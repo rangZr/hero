@@ -430,8 +430,8 @@ func refresh() -> void:
 	battle_id_label.text = "会战 %s" % request.battle_id
 	var lines: Array[String] = []
 	for report in request.leadership_report():
-		var faction_id := str(report.get("faction_id", ""))
-		lines.append("%s  %d 兵 + 1 将\n领导力 %d / %d 点" % ["我军" if faction_id == "player" else "敌军", report.soldiers, report.used, report.capacity])
+		var army_label_text: String = {"player": "我军", "ally_ai": "友军 · AI", "enemy_ai": "敌军"}.get(report.control_mode, report.faction_id)
+		lines.append("%s  %d 兵 + %d 将\n领导力 %d / %d 点" % [army_label_text, report.soldiers, report.hero_count, report.used, report.capacity])
 	army_label.text = "\n".join(lines)
 	if enemy_panel.visible:
 		refresh_enemy_inspection()

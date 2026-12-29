@@ -154,11 +154,9 @@ func _find_target(attacker, allow_target_search: bool = true) -> BattleUnit:
 				return _target_if_in_range(attacker, next_target)
 	if not allow_target_search:
 		return null
-	var candidates := _query_units(attacker.position, attacker.attack_range + 1.5)
+	var candidates := _query_enemies(attacker, attacker.attack_range + 1.5)
 	for candidate in candidates:
 		if not candidate.is_combat_capable() or candidate.routed or candidate.regrouping:
-			continue
-		if candidate.data.faction_id == attacker.data.faction_id:
 			continue
 		var distance: float = attacker.position.distance_to(candidate.position)
 		var required_range: float = attacker.attack_range
@@ -179,10 +177,8 @@ func _find_target(attacker, allow_target_search: bool = true) -> BattleUnit:
 func _find_nearby_enemy(attacker: BattleUnit, radius: float) -> BattleUnit:
 	var best: BattleUnit = null
 	var best_distance := INF
-	for candidate in _query_units(attacker.position, radius):
+	for candidate in _query_enemies(attacker, radius):
 		if not candidate.is_combat_capable() or candidate.routed or candidate.regrouping:
-			continue
-		if candidate.data.faction_id == attacker.data.faction_id:
 			continue
 		var distance: float = attacker.position.distance_to(candidate.position)
 		if distance <= radius and distance < best_distance:
@@ -358,8 +354,8 @@ func _pressure_for(unit: BattleUnit) -> Dictionary:
 		sectors.append(false)
 	var front := false
 	var back := false
-	for enemy in _query_units(unit.position, SURROUND_RADIUS):
-		if not enemy.is_combat_capable() or enemy.routed or enemy.regrouping or enemy.data.faction_id == unit.data.faction_id:
+	for enemy in _query_enemies(unit, SURROUND_RADIUS):
+		if not enemy.is_combat_capable() or enemy.routed or enemy.regrouping:
 			continue
 		var direction: Vector2 = enemy.position - unit.position
 		if direction.length() > SURROUND_RADIUS:
@@ -405,13 +401,10 @@ func _is_safe_for_regroup(unit: BattleUnit, pressure: Dictionary) -> bool:
 		return false
 	if elapsed - unit.last_damage_time < REGROUP_SAFE_DELAY:
 		return false
-	for enemy in _query_units(unit.position, SAFE_ENEMY_RADIUS):
-		if not enemy.is_combat_capable() or enemy.routed or enemy.regrouping or enemy.data.faction_id == unit.data.faction_id:
+	for enemy in _query_enemies(unit, SAFE_ENEMY_RADIUS):
+		if not enemy.is_combat_capable() or enemy.routed or enemy.regrouping:
 			continue
-		var distance := unit.position.distance_to(enemy.position)
-		if distance <= SAFE_ENEMY_RADIUS:
-			if not enemy.is_ranged and distance <= enemy.attack_range + unit.collision_radius + enemy.collision_radius:
-				return false
+		if unit.position.distance_to(enemy.position) <= SAFE_ENEMY_RADIUS:
 			return false
 	return true
 
@@ -431,28 +424,43 @@ func _nearest_enemy(unit: BattleUnit, combat_capable_only: bool = false) -> Batt
 
 func _rebuild_spatial_index() -> void:
 	spatial_grid.clear()
-	for unit in units:
+	# Combat, pressure and safety queries never need friendly bodies.
+	# Keep the collision grid separate: it must still include both allied armies.
+	for unit: BattleUnit in units:
+		if not unit.is_combat_capable():
+			continue
+		var faction := unit.data.faction_id
+		if not spatial_grid.has(faction):
+			spatial_grid[faction] = {}
+		var grid: Dictionary = spatial_grid[faction]
 		var cell := _spatial_cell(unit.position)
-		var bucket: Array = spatial_grid.get(cell, [])
-		bucket.append(unit)
-		spatial_grid[cell] = bucket
+		if not grid.has(cell):
+			grid[cell] = []
+		grid[cell].append(unit)
 
 func _spatial_cell(world_position: Vector2) -> Vector2i:
 	return Vector2i(floori(world_position.x / SPATIAL_CELL_SIZE), floori(world_position.y / SPATIAL_CELL_SIZE))
 
-func _query_units(center: Vector2, radius: float) -> Array:
+func _query_enemies(source: BattleUnit, radius: float) -> Array:
 	var result: Array = []
 	if radius <= 0.0:
 		return result
+	var center := source.position
 	var minimum_cell := _spatial_cell(center - Vector2.ONE * radius)
 	var maximum_cell := _spatial_cell(center + Vector2.ONE * radius)
 	var radius_squared := radius * radius
-	for x in range(minimum_cell.x, maximum_cell.x + 1):
-		for y in range(minimum_cell.y, maximum_cell.y + 1):
-			var bucket: Array = spatial_grid.get(Vector2i(x, y), [])
-			for unit in bucket:
-				if unit.position.distance_squared_to(center) <= radius_squared:
-					result.append(unit)
+	for faction in spatial_grid:
+		if faction == source.data.faction_id:
+			continue
+		var grid: Dictionary = spatial_grid[faction]
+		for x in range(minimum_cell.x, maximum_cell.x + 1):
+			for y in range(minimum_cell.y, maximum_cell.y + 1):
+				var cell := Vector2i(x, y)
+				if not grid.has(cell):
+					continue
+				for unit: BattleUnit in grid[cell]:
+					if unit.position.distance_squared_to(center) <= radius_squared:
+						result.append(unit)
 	return result
 
 func _side_has_remaining(faction_id: String) -> bool:

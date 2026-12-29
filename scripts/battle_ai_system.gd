@@ -30,7 +30,7 @@ func setup(unit_array: Array, armies: Array = [], map_bounds: Rect2 = Rect2(-32.
 	battle_rect = map_bounds
 	control_modes.clear()
 	for army in armies:
-		if army != null:
+		if army != null and (army.control_mode == "player" or not control_modes.has(army.faction_id)):
 			control_modes[str(army.faction_id)] = str(army.control_mode)
 	running = false
 	accumulator = 0.0
@@ -143,6 +143,10 @@ func _is_ai_unit(unit) -> bool:
 func _control_mode(unit) -> String:
 	if unit == null or unit.data == null:
 		return ""
+	# Spawned units know their army. Faction lookup only applies to standalone
+	# simulations that construct units without passing their army to setup().
+	if unit.control_mode != "":
+		return unit.control_mode
 	return str(control_modes.get(unit.data.faction_id, ""))
 
 func _valid_target(attacker, target) -> bool:
@@ -157,6 +161,8 @@ func _choose_target(attacker) -> BattleUnit:
 	var nearest_distance := INF
 	var routed_target: BattleUnit = null
 	var routed_distance := INF
+	var distant_target: BattleUnit = null
+	var distant_distance := INF
 	for candidate in units:
 		if candidate == null or not is_instance_valid(candidate):
 			continue
@@ -164,6 +170,11 @@ func _choose_target(attacker) -> BattleUnit:
 			continue
 		var distance: float = attacker.position.distance_to(candidate.position)
 		if distance > TARGET_SEARCH_RADIUS:
+			# A separate ally deployment can put the last two heroes just
+			# outside local search range. Keep a fallback in the same scan.
+			if not candidate.routed and distance < distant_distance:
+				distant_target = candidate
+				distant_distance = distance
 			continue
 		var target_load := _target_load(candidate)
 		var score: float = distance + float(target_load) * 2.0
@@ -176,7 +187,9 @@ func _choose_target(attacker) -> BattleUnit:
 			nearest_distance = score
 	# Engage a living combat formation before chasing a routed unit. A routed
 	# unit is still a valid pursuit target when no normal opponent is nearby.
-	return nearest if nearest != null else routed_target
+	if nearest != null:
+		return nearest
+	return routed_target if routed_target != null else distant_target
 
 func _target_load(candidate: BattleUnit) -> int:
 	if candidate == null or not is_instance_valid(candidate):
