@@ -6,7 +6,7 @@ const SLOT := "user://strategy_s01.json"
 const MANUAL := 0
 const WEEKLY_SLOTS := 3
 const AFTER_BATTLE := WEEKLY_SLOTS + 1
-const VERSION := 4
+const VERSION := 5
 const MAX_SIDE := 256
 
 var path: String
@@ -89,7 +89,7 @@ func _write(destination: String, movement: StrategyMovementSystem, day: int,
 	})
 	var order := movement.encounter
 	if order != null:
-		if not order.valid_target(army, enemy):
+		if not movement.valid_encounter():
 			error = "接敌目标已失效"
 			return false
 		snapshot.encounter = {
@@ -98,7 +98,8 @@ func _write(destination: String, movement: StrategyMovementSystem, day: int,
 			"origin": _pair(order.origin), "origin_ap": order.origin_ap,
 			"contact_cell": _pair(order.contact_cell), "target_cell": _pair(order.target_cell),
 			"previous_cell": _pair(order.previous_cell),
-			"attacker_ap": army.ap, "defender_ap": enemy.ap,
+			"attacker_ap": enemy.ap if movement.defending() else army.ap,
+			"defender_ap": army.ap if movement.defending() else enemy.ap,
 		}
 	var temp := destination + ".tmp"
 	var file := FileAccess.open(temp, FileAccess.WRITE)
@@ -133,7 +134,7 @@ static func _army_snapshot(army: StrategyArmyData) -> Dictionary:
 	return {
 		"army_id": roster.army_id, "hero_id": roster.hero.hero_id, "hero_name": roster.hero.display_name,
 		"base_leadership": roster.hero.base_leadership, "leadership_bonus": roster.hero.leadership_bonus,
-		"hero_rest_days": army.hero_rest_days, "trapped": army.trapped, "wounded": army.wounded.keys(),
+		"disbanded": army.disbanded, "trapped": army.trapped, "health": army.health_snapshot(),
 		"units": units, "cell": _pair(army.cell), "ap": army.ap,
 	}
 
@@ -214,6 +215,12 @@ func _read(source: String, after_battle := false) -> Dictionary:
 			return {}
 		movement.history = history
 		var latest := history.latest()
+		if not latest.is_empty() and ((movement.opponent == null) != (latest.enemy.action == "disband")):
+			error = "敌军解散状态与战报不符"
+			return {}
+		if army.disbanded and (data.selected or data.target != null or data.encounter != null):
+			error = "解散军团不能执行命令"
+			return {}
 		if not latest.is_empty() and latest.day == data.day and latest.outcome == "draw":
 			movement.draw_opponent = latest.enemy.army_id
 	var target := StrategyGrid.NONE
@@ -248,9 +255,11 @@ func _read(source: String, after_battle := false) -> Dictionary:
 ## 只有战后专用槽位必须精确对应结算时刻。手动档和周档允许继续行军和过日。
 static func _matches_battle_end(move: StrategyMovementSystem, day: int) -> bool:
 	var last := move.history.latest()
-	if last.is_empty() or last.day != day or move.state != StrategyMovementSystem.State.IDLE or move.opponent == null:
+	if last.is_empty() or last.day != day or move.state != StrategyMovementSystem.State.IDLE:
 		return false
 	for army: StrategyArmyData in [move.army, move.opponent]:
+		if army == null:
+			return last.enemy.action == "disband"
 		var side: Dictionary = last.player if army == move.army else last.enemy
 		if side.army_id != army.roster.army_id or _cell(side.after) != army.cell or side.ap != army.ap:
 			return false
@@ -269,17 +278,11 @@ static func _read_army(data: Dictionary, faction: String, mode: String, version:
 	if version >= 4:
 		if not _integer(data.get("base_leadership"), 0, 2147483647) \
 				or not _integer(data.get("leadership_bonus"), -2147483647, 2147483647) \
-				or not _integer(data.get("hero_rest_days"), 0, StrategyBattleHistory.HERO_REST_DAYS) \
-				or not data.get("trapped") is bool or not data.get("wounded") is Array:
+				or not data.get("trapped") is bool:
 			return null
 		hero.base_leadership = int(data.base_leadership)
 		hero.leadership_bonus = int(data.leadership_bonus)
-		army.hero_rest_days = int(data.hero_rest_days)
 		army.trapped = data.trapped
-		for id in data.wounded:
-			if not _text(id) or army.wounded.has(id):
-				return null
-			army.wounded[id] = true
 	army.roster = BattleArmyData.new(data.army_id, faction, mode, hero)
 	if not data.get("units") is Array:
 		return null
@@ -289,25 +292,44 @@ static func _read_army(data: Dictionary, faction: String, mode: String, version:
 		if raw.has("is_hero") or raw.has("hero_id"):
 			return null
 		army.roster.units.append(BattleUnitData.new(raw.unit_id, raw.unit_type_id, faction))
+	if version >= 5:
+		if not data.get("disbanded") is bool:
+			return null
+		army.disbanded = data.disbanded
+		if not army.restore_health(data.get("health")):
+			return null
+	elif version == 4:
+		# v4 未记录生命值。保留当时已在编的编号，按满血迁移，历史战报不追溯改判。
+		if not _integer(data.get("hero_rest_days"), 0, 3) or not data.get("wounded") is Array:
+			return null
+		var valid_ids := army.health_limits()
+		valid_ids.erase(hero.hero_id)
+		for id in data.wounded:
+			if not _text(id) or not valid_ids.erase(id):
+				return null
 	return army if army.valid_roster() else null
 
 
 static func _restore_encounter(move: StrategyMovementSystem, raw: Dictionary,
 		target: Vector2i, preview: bool) -> bool:
-	if raw.get("state") not in ["approach", "contact"] or not move.preview_encounter():
+	if raw.get("state") not in ["approach", "contact"] or not move.encounter_blocker().is_empty():
 		return false
-	var order := move.encounter
-	if not _text(raw.get("attacker_id")) or not _text(raw.get("defender_id")) \
-			or raw.attacker_id != order.attacker_id or raw.defender_id != order.defender_id:
+	if not _text(raw.get("attacker_id")) or not _text(raw.get("defender_id")):
 		return false
 	for key in ["origin_ap", "attacker_ap", "defender_ap"]:
 		if not _integer(raw.get(key), 0, StrategyArmyData.DAILY_AP):
 			return false
-	if raw.attacker_ap != move.army.ap or raw.defender_ap != move.opponent.ap:
-		return false
 	for key in ["origin", "contact_cell", "target_cell", "previous_cell"]:
 		if not _point(raw.get(key), 0, MAX_SIDE):
 			return false
+	if raw.attacker_id == move.opponent.roster.army_id:
+		return not preview and raw.state == "contact" and _restore_defense(move, raw, target)
+	if not move.preview_encounter():
+		return false
+	var order := move.encounter
+	if raw.attacker_id != order.attacker_id or raw.defender_id != order.defender_id \
+			or raw.attacker_ap != move.army.ap or raw.defender_ap != move.opponent.ap:
+		return false
 	if _cell(raw.target_cell) != order.target_cell or _cell(raw.contact_cell) != order.contact_cell \
 			or target != order.contact_cell:
 		return false
@@ -335,6 +357,29 @@ static func _restore_encounter(move: StrategyMovementSystem, raw: Dictionary,
 	else:
 		move.pause()
 	return true
+
+
+## 敌军来袭时只保存已抵达的接触格。恢复时不重复执行敌军回合。
+static func _restore_defense(move: StrategyMovementSystem, raw: Dictionary, target: Vector2i) -> bool:
+	var enemy := move.opponent
+	if raw.defender_id != move.army.roster.army_id or raw.attacker_ap != enemy.ap \
+			or raw.defender_ap != move.army.ap or _cell(raw.target_cell) != move.army.cell \
+			or target != enemy.cell or _cell(raw.contact_cell) != target:
+		return false
+	var grid := StrategyGrid.new(move.bounds.size, move.grid.blocked.keys(), [move.army.cell])
+	var origin := _cell(raw.origin)
+	if not grid.walkable(origin) or StrategyEncounterSystem.nearest_contact(grid, origin, move.army.cell) != target:
+		return false
+	var path := grid.shortest_path(origin, target)
+	if raw.origin_ap - path.size() != enemy.ap or (origin if path.size() < 2 else path[-2]) != _cell(raw.previous_cell):
+		return false
+	var order := StrategyEncounterSystem.plan(grid, enemy, move.army)
+	if order == null:
+		return false
+	order.origin = origin
+	order.origin_ap = int(raw.origin_ap)
+	order.previous_cell = _cell(raw.previous_cell)
+	return move.receive_attack(order, false)
 
 
 static func _integer(value: Variant, low: int, high: int) -> bool:

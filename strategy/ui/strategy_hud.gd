@@ -18,6 +18,9 @@ var gauge: ProgressBar
 var action_button: Button
 var cancel_button: Button
 var report_button: Button
+var army_button: Button
+var focus_button: Button
+var end: Button
 var notice_timer: Timer
 
 
@@ -27,6 +30,7 @@ func _ready() -> void:
 	location = _label(left, 17, PAPER)
 	hover_label = _label(left, 16, Color("#bed5c2"))
 	var right := _panel(1, -20, 22, 54)
+	army_button = _button(right, "军团详情", "army", "查看每位人员的当前生命和预计次日回复")
 	report_button = _button(right, "战报", "report", "复看已结算的会战和逐人记录")
 	report_button.hide()
 	_button(right, "存档", "save", "保存手动档  F5  ·  不影响周档和战后档")
@@ -44,7 +48,7 @@ func _ready() -> void:
 	action_button = _button(options, "确认行军", "confirm", "再次右键同一格也可确认")
 	cancel_button = _button(options, "取消", "cancel", "放弃路线  Esc")
 	var row := _panel(0.5, 0, -105, 84)
-	_button(row, StrategyArmyData.DISPLAY_NAME, "focus", "选中并定位军团  空格")
+	focus_button = _button(row, StrategyArmyData.DISPLAY_NAME, "focus", "选中并定位军团  空格")
 	personnel = _label(row, 19, PAPER)
 	var meter := VBoxContainer.new()
 	meter.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -58,7 +62,7 @@ func _ready() -> void:
 	gauge.add_theme_stylebox_override("background", _style(Color("#34483e"), Color.TRANSPARENT, 0))
 	gauge.add_theme_stylebox_override("fill", _style(GOLD, Color.TRANSPARENT, 0))
 	meter.add_child(gauge)
-	var end := _button(row, "结束一日", "end_day", "次日恢复行动力，每满 7 日自动保存")
+	end = _button(row, "结束一日", "end_day", "次日双方回复最大生命的 20%，敌军行动后按周自动保存")
 	end.custom_minimum_size = Vector2(142, 52)
 	end.add_theme_stylebox_override("normal", _style(Color("#d9b66c"), GOLD, 14))
 	end.add_theme_stylebox_override("hover", _style(Color("#ffdb86"), PAPER, 14))
@@ -77,6 +81,20 @@ func notify(text: String) -> void:
 func dismiss_notice() -> void:
 	notice_timer.stop()
 	message.get_parent().get_parent().hide()
+
+
+func lock_for_enemy(text: String) -> void:
+	for button: Button in find_children("*", "Button", true, false):
+		button.disabled = true
+	action_button.hide()
+	cancel_button.hide()
+	hint.text = "敌军行动中    ·    " + text
+	_center_panel.call_deferred(hint.get_parent().get_parent())
+
+
+func unlock_after_enemy() -> void:
+	for button: Button in find_children("*", "Button", true, false):
+		button.disabled = false
 
 
 func show_hover(cell: Vector2i, blocked: bool = false, occupied: bool = false) -> void:
@@ -102,15 +120,23 @@ func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void
 	report_button.visible = march.history.count() > 0
 	date.text = "第 %d 日  ·  第 %d 周" % [day, StrategyTurnSystem.week_for(day)]
 	location.text = "军团  %s" % _coords(army.cell)
-	personnel.text = "1 将  %d 兵" % army.roster.soldier_count()
-	if report_button.visible:
-		personnel.text = "在编 %d 兵   可战 %d   伤兵 %d\n领导力 %d / %d" % [
-			army.roster.soldier_count(), army.ready_count(), army.wounded.size(),
-			army.roster.leadership_used(), army.roster.hero.effective_leadership()]
-		if army.hero_rest_days > 0:
-			personnel.text += "   英雄休整 %d 日" % army.hero_rest_days
-		if army.trapped:
-			personnel.text += "   受困"
+	for control: Control in [army_button, focus_button, end, points.get_parent(), location]:
+		control.visible = not army.disbanded
+	if army.disbanded:
+		personnel.text = "领军英雄阵亡    ·    军团已解散"
+		hint.text = "可复看战报、载入存档或返回主菜单"
+		action_button.hide()
+		cancel_button.hide()
+		show_hover(StrategyMovementSystem.NO_CELL)
+		_center_panel.call_deferred(hint.get_parent().get_parent())
+		_center_panel.call_deferred(personnel.get_parent().get_parent())
+		return
+	personnel.text = "1 将  %d 兵    领导力 %d / %d\n英雄生命 %s    未满血 %d 人" % [
+		army.ready_count(), army.roster.leadership_used(), army.roster.hero.effective_leadership(),
+		StrategyArmyData.hp_text(army.hero_hp(), BattleUnitData.HERO_MAX_HEALTH), army.health.size()]
+	if army.trapped:
+		personnel.text += "   受困"
+	_center_panel.call_deferred(personnel.get_parent().get_parent())
 	points.text = "行动力     %d / %d" % [army.ap, army.DAILY_AP]
 	gauge.value = army.ap
 	var moving := march.state == StrategyMovementSystem.State.MARCHING
@@ -122,9 +148,11 @@ func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void
 	action_button.visible = plan and not contact and not moving and (army.ap > 0 or march.cost() == 0)
 	action_button.text = "确认行军" if march.state == StrategyMovementSystem.State.PREVIEW else "继续行军"
 	if contact:
-		hint.text = "已接敌    我军 %s    敌军 %s    %s" % [_coords(march.encounter.contact_cell),
-			_coords(march.encounter.target_cell), "开战另需 %d 点" % StrategyEncounterSystem.BATTLE_COST \
+		hint.text = "已接敌    我军 %s    敌军 %s    %s" % [_coords(march.army.cell),
+			_coords(march.opponent.cell), "开战另需 %d 点" % StrategyEncounterSystem.BATTLE_COST \
 			if army.ap >= StrategyEncounterSystem.BATTLE_COST else "行动力不足，次日需重新确认"]
+		if march.defending():
+			hint.text = "敌军来袭    我军防守不消耗行动力"
 	elif not selected:
 		hint.text = "左键选中军团，或按空格定位"
 	elif approaching:

@@ -282,7 +282,10 @@ func _fight(outcome: String) -> void:
 	print("S03_FIGHT case=", outcome, " actual=", result.outcome, " personnel=", result.final_states.size(), " ap=", map.movement.army.ap, " seconds=", scene.combat_system.elapsed)
 	await _press("查看战果")
 	var copy := map.pending_result
-	_check(not is_instance_valid(scene) and copy != null and copy != result and copy.to_dict() == result.to_dict(), "释放战场前独立封存")
+	var original := copy.duplicate_data()
+	_check(original.statistics.campaign_health.size() == 50 and not result.statistics.has("campaign_health"), "战役副本带全员生命，原战果不变")
+	original.statistics.erase("campaign_health")
+	_check(not is_instance_valid(scene) and copy != null and copy != result and original.to_dict() == result.to_dict(), "释放战场前独立封存")
 	result.events.clear()
 	_check(not copy.events.is_empty(), "战果事件隔离")
 	_check(root.get_camera_2d() == map.camera and map.camera.position == center and map.camera.zoom == zoom, "战后回到原地图镜头")
@@ -291,20 +294,29 @@ func _fight(outcome: String) -> void:
 	_right(ENEMY)
 	_right(ENEMY)
 	map.hud.command.emit("end_day")
-	var ap := 0 if result.outcome == "enemy_victory" else 14
+	var hero_dead := result.fallen_ids.has(request.armies[0].hero.hero_id)
+	var ap := 0 if result.outcome == "enemy_victory" or hero_dead else 14
 	_check(map.pending_result == copy and map.prebattle == null and map.turns.day == 1 and map.movement.army.ap == ap, "战报不重复开战、不推进日期")
 	_check(map.report_panel != null and not map.load_game() and map.movement.history.count() == 1, "只展示一份战果，战报内不能读档覆盖")
 	_check(map.movement.history.latest().battle_id == request.battle_id and FileAccess.file_exists(battle_slot), "战后独立存档")
 	if outcome != "natural":
 		var lost := outcome != "player_victory"
-		_check(map.movement.army.wounded.size() == (14 if lost else 0), "倒下的 24 兵裁定 10 死 14 伤")
-		_check(map.movement.army.hero_rest_days == (3 if lost else 0), "英雄伤情单列")
-		_check(map.movement.army.roster.units.size() == (14 if lost else 24), "战后编制")
-		var cell := ENEMY if outcome == "player_victory" else (Vector2i(12, 10) if lost and outcome != "draw" else CONTACT)
-		_check(map.movement.army.cell == cell and map.movement.opponent.cell != cell, "胜负平换位")
+		var latest := map.movement.history.latest()
+		_check(StrategyBattleHistory.tally(latest.player).dead == (24 if lost else 0), "倒下的 24 兵全部阵亡")
+		_check(map.movement.army.disbanded == lost and map.token.visible != lost, "英雄阵亡时军团直接解散")
+		_check(map.movement.army.roster.units.size() == (0 if lost else 24), "战后编制")
+		_check(map.movement.army.cell == (ENEMY if not lost else CONTACT), "存活胜方进占，解散不伪造撤退")
+		_check((map.movement.opponent == null) == (outcome != "enemy_victory"), "敌方英雄阵亡则移除棋子与占格")
+		_check(map.movement.grid.occupied.size() == (1 if outcome == "enemy_victory" else 0), "解散占格同步")
 	if not saved.is_empty():
 		_check(FileAccess.get_file_as_string(slot) == saved, "战后不覆盖手动档")
 	await _press("返回地图")
 	_check(map.report_panel == null and map.pending_result == null and map.can_process(), "退出战报恢复地图")
 	_check(map.movement.army.ap == ap and map.turns.day == 1 and map.hud.report_button.visible, "战后保留日期和剩余点数")
+	if hero_dead:
+		_right(Vector2i(7, 10))
+		_key(KEY_SPACE)
+		map.hud.command.emit("end_day")
+		_check(not map.selected and not map.hud.end.visible and map.turns.day == 1 and not map.movement.preview(START), "解散后不能行动或过日复活")
+		_check(map.load_game(StrategySaveSystem.AFTER_BATTLE) and map.movement.army.disbanded and not map.token.visible, "战后读档不重生")
 	await _menu()

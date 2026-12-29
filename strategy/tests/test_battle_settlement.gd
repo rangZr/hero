@@ -27,9 +27,11 @@ func _initialize() -> void:
 			quit(1)
 			return
 	_sample_and_repeat()
+	_recovery_after_losses()
 	_mixed_and_scale()
 	_invalid_cases()
 	_movement_cases()
+	_disband_cases()
 	_last_point()
 	_interruption()
 	_corrupt_archives()
@@ -37,7 +39,7 @@ func _initialize() -> void:
 		if FileAccess.file_exists(file):
 			DirAccess.remove_absolute(file)
 	if errors.is_empty():
-		print("S04_SETTLEMENT_PASS deployed=24 dead=1 wounded=2 ready=21 enrolled=23")
+		print("S04_SETTLEMENT_PASS deployed=24 dead=3 ready=21 enrolled=21 both_disbanded=true")
 	quit(0 if errors.is_empty() else 1)
 
 
@@ -63,10 +65,12 @@ func _contact(outcome: String, day := 7) -> void:
 	result.outcome = outcome
 	result.original_personnel_ids = request.personnel_ids()
 	result.original_personnel_ids.reverse()
+	result.statistics.campaign_health = request.metadata.campaign_health.duplicate()
 	for team in request.armies:
 		var hero := team.hero.hero_id
 		result.surviving_ids.append(hero)
-		result.hero_states[hero] = {"state": "active", "faction_id": team.faction_id}
+		result.hero_states[hero] = {"state": "active", "faction_id": team.faction_id,
+			"health": result.statistics.campaign_health[hero], "max_health": BattleUnitData.HERO_MAX_HEALTH}
 		for unit in team.units:
 			result.surviving_ids.append(unit.unit_id)
 	result.build_final_states()
@@ -75,8 +79,10 @@ func _contact(outcome: String, day := 7) -> void:
 func _down(id: String) -> void:
 	result.surviving_ids.erase(id)
 	result.fallen_ids.append(id)
+	result.statistics.campaign_health[id] = 0.0
 	if result.hero_states.has(id):
 		result.hero_states[id].state = "fallen"
+		result.hero_states[id].health = 0.0
 
 
 func _submit() -> Dictionary:
@@ -91,9 +97,11 @@ func _sample_and_repeat() -> void:
 	var evacuated := move.army.roster.units[3].unit_id
 	result.surviving_ids.erase(evacuated)
 	result.evacuated_ids.append(evacuated)
+	result.statistics.campaign_health[evacuated] = 51.5
 	var routed := move.opponent.roster.units[0].unit_id
 	result.surviving_ids.erase(routed)
 	result.routed_ids.append(routed)
+	result.statistics.campaign_health[routed] = 2.25
 	result.build_final_states()
 	var first := _submit()
 	_check(first.valid and first.status == "accepted", "首次提交 " + str(first.get("error", "")))
@@ -102,7 +110,8 @@ func _sample_and_repeat() -> void:
 	var after: StrategyMovementSystem = first.movement
 	var stats := History.tally(first.report.player)
 	_check(stats.deployed == 24 and stats.surviving == 20 and stats.fallen == 3 and stats.evacuated == 1, "线框战场记录")
-	_check(stats.dead == 1 and stats.wounded == 2 and stats.enrolled == 23 and stats.ready == 21 and stats.used == 23, "线框战役裁定")
+	_check(stats.dead == 3 and stats.enrolled == 21 and stats.ready == 21 and stats.used == 21, "倒下全部阵亡，撤离仍在编")
+	_check(after.army.health[evacuated] == 51.5 and after.opponent.health[routed] == 2.25, "撤离、溃逃保留当时生命")
 	_check(History.tally(first.report.enemy).routed == 1 and after.opponent.ready_count() == 24, "溃逃归队")
 	_check(after.army.cell == ENEMY and after.army.ap == 14 and after.opponent.cell == Vector2i(15, 10), "胜方前进和残军撤退")
 	_check(after.grid.walkable(ENEMY) and not after.grid.walkable(after.opponent.cell), "更新占格")
@@ -126,15 +135,21 @@ func _sample_and_repeat() -> void:
 	_check(move.army.same_personnel(after.army) and move.history.count() == 1, "战后人员与历史可读")
 	_check(Settlement.submit(result, null, move, 7, save).status == "duplicate", "读档后同号去重")
 	_check(Settlement.submit(conflict, null, move, 7, save).status == "conflict", "读档后同号异果")
+	_check(move.preview_encounter() and move.confirm(), "尝试在下场恢复阵亡兵号")
+	move.army.roster.units.append(BattleUnitData.new(result.fallen_ids[0], "militia", "player"))
+	_check(StrategyBattleAdapter.capture(move, 7, CAMERA, 0.85, true) == null, "接敌前拒绝额外补员")
+	move.army.roster.units.pop_back()
+	move.cancel()
 	var first_result := result
 	_contact("player_victory")
 	var field_ids := request.personnel_ids()
 	_check(request.armies[0].units.size() == 21 and field_ids.has(evacuated) and field_ids.has(routed), "二战只派原可战人员")
-	for id in after.army.wounded:
-		_check(not field_ids.has(id), "伤员未重复参战")
+	for id in first_result.fallen_ids:
+		_check(not field_ids.has(id), "阵亡编号永久退出")
+	_check(request.metadata.campaign_health[evacuated] == 51.5 and request.metadata.campaign_health[routed] == 2.25, "二战生命连续")
 	var second := _submit()
 	_check(second.valid and second.movement.history.count() == 2 and second.movement.army.ap == 13, "次战同日未重复扣费")
-	_check(History.tally(second.report.player).reserve == 2 and second.movement.army.wounded == after.army.wounded, "原伤兵仍占点")
+	_check(History.tally(second.report.player).enrolled == 21 and second.movement.army.health == after.army.health, "二战不补员、不回满")
 	move = save.load_game(save.AFTER_BATTLE).movement
 	_check(Settlement.submit(first_result, null, move, 7, save).status == "duplicate" and move.army.ap == 13, "两战后旧战号仍有效")
 	var newer := FileAccess.get_file_as_string(path)
@@ -146,6 +161,58 @@ func _sample_and_repeat() -> void:
 	turn.day = 7
 	turn.end_day(move)
 	_check(save.save_weekly(move, 8, true, CAMERA, 0.85) and save.load_game(1).movement.history.count() == 2, "跨周保留两战")
+	_check(move.army.health[evacuated] == 71.5 and move.opponent.health[routed] == 22.25, "双方各回最大生命 20%")
+	_check(move.army.ready_count() == 21 and move.opponent.ready_count() == 24, "过周无补员")
+
+
+## 战后读档起步。相同的低生命，损失较少时能重返战场，重创时满血也不能凭空补兵。
+func _recovery_after_losses() -> void:
+	for losses in [4, 14]:
+		_new("player_victory")
+		for i in 3:
+			_down(move.army.roster.units[i].unit_id)
+		for i in move.opponent.roster.units.size():
+			var id := move.opponent.roster.units[i].unit_id
+			if i < losses:
+				_down(id)
+			else:
+				result.statistics.campaign_health[id] = 5.0
+		result.build_final_states()
+		_check(_submit().status == "accepted", "低生命残军写入战后档")
+		move = save.load_game(save.AFTER_BATTLE).movement
+		var player_ids := move.army.roster.to_dict()
+		var enemy_ids := move.opponent.roster.to_dict()
+		var dead := result.fallen_ids.duplicate()
+		_check(move.army.ready_count() == 21 and move.opponent.ready_count() == 24 - losses, "两军永久减员")
+		for day in range(8, 22):
+			var turn := StrategyTurnSystem.new()
+			turn.day = day - 1
+			_check(turn.end_day(move), "残军过日")
+			var ai := StrategyEnemyAI.plan(move)
+			_check(ai != null and ai.advance(move, 10.0), "执行残军日行动")
+			if day == 8:
+				_check(ai.intent == "withdraw" and move.opponent.cell == Vector2i(21, 10), "战后首次撤离六格")
+				_check(save.save_weekly(move, day, true, CAMERA, 0.85), "保存撤退周档")
+				move = save.load_game(1).movement
+			else:
+				_check(save.save_game(move, day, true, CAMERA, 0.85), "逐日保存残军")
+				move = save.load_game().movement
+			_check(move.army.roster.to_dict() == player_ids and move.opponent.roster.to_dict() == enemy_ids, "双方编号跨日、跨周、读档不变")
+			var hp := move.opponent.health_snapshot()
+			for soldier in move.opponent.roster.units:
+				_check(hp[soldier.unit_id] == minf(100.0, 5.0 + 20.0 * (day - 7)), "敌军只恢复存活者生命")
+			if losses == 4 and day == 11:
+				_check(ai.intent == "pursue" and move.defending(), "恢复到足够战力才重新进攻")
+				var snap := StrategyBattleAdapter.capture(move, day, CAMERA, 0.85, true)
+				var next := snap.build_request(move, day)
+				_check(next.personnel_ids().size() == 43, "再战只有双方原存活者")
+				for id in dead:
+					_check(not next.personnel_ids().has(id), "再战不复活阵亡编号")
+				break
+			_check(not move.defending(), "战力不足不主动进攻")
+			if losses == 14 and day == 21:
+				_check(ai.intent == "hold" and move.opponent.health.is_empty() and move.opponent.ready_count() == 10, "满血后仍弱势，原地待命不补员")
+	print("S04_RECOVERY light=20/24 attack_day=11 heavy=10/24 hold_day=21 player=21/24")
 
 
 func _mixed_and_scale() -> void:
@@ -173,23 +240,24 @@ func _mixed_and_scale() -> void:
 	var restored := save.load_game(save.AFTER_BATTLE)
 	var after: StrategyMovementSystem = restored.movement
 	_check(request.personnel_ids().size() == 299 and after.army.ready_count() == 0 and after.opponent.ready_count() == 0, "全体士兵倒下按真实编号裁定")
-	_check(after.army.wounded.size() == 88 and after.opponent.wounded.size() == 90, "按两军分别取整")
+	_check(after.army.health.is_empty() and after.opponent.health.is_empty(), "阵亡人员不占存活名单")
 	var stats := History.tally(after.history.latest().player)
-	_check(stats.enrolled == 88 and stats.used == after.army.roster.leadership_used() and after.army.roster.hero.effective_leadership() == 155, "混合 1/3/5 点伤兵按配置占点")
-	_check(after.army.roster.leadership_used() > 0 and after.army.battle_roster().leadership_used() == 0, "只有英雄能出战")
+	_check(stats.dead == 147 and stats.enrolled == 0 and stats.used == 0 and after.army.roster.hero.effective_leadership() == 155, "混合兵种阵亡释放全部点数")
+	_check(after.army.roster.leadership_used() == 0 and after.army.battle_roster().leadership_used() == 0, "只有英雄能出战")
 	StrategyTurnSystem.new().end_day(after)
 	move = after
 	_contact("draw", 8)
 	_check(request.personnel_ids().size() == 2, "二战英雄单独出战")
 	var two := _submit()
-	_check(two.valid and History.tally(two.report.player).reserve == 88 and History.tally(two.report.enemy).reserve == 90, "旧伤兵全部保留")
-	print("S04_MIXED deployed=299 wounded=88/90 second=2")
+	_check(two.valid and History.tally(two.report.player).enrolled == 0 and History.tally(two.report.enemy).enrolled == 0, "仅两名英雄跨日仍不补兵")
+	print("S04_MIXED deployed=299 dead=147/150 second=2")
 
 
 func _invalid_cases() -> void:
 	var before := FileAccess.get_file_as_string(path)
 	for kind in ["cancelled", "wrong_id", "unknown", "missing", "both_missing", "substitute", "duplicate",
-			"state", "hero", "hero_faction", "hero_state", "stale", "unpaid"]:
+			"state", "hero", "hero_faction", "hero_state", "stale", "unpaid", "no_hp", "wrong_hp",
+			"missing_hp", "zero_hp", "negative_hp", "fallen_alive", "hero_hp", "infinite_hp", "stale_hp"]:
 		_new("player_victory")
 		var member := result.surviving_ids[1]
 		match kind:
@@ -211,6 +279,18 @@ func _invalid_cases() -> void:
 			"hero_state": result.hero_states[move.opponent.roster.hero.hero_id].state = "fallen"
 			"stale": move.opponent.cell += Vector2i.UP
 			"unpaid": point.charged = false
+			"no_hp": result.statistics.clear()
+			"wrong_hp": result.statistics.campaign_health[member] = 101
+			"missing_hp": result.statistics.campaign_health.erase(member)
+			"zero_hp": result.statistics.campaign_health[member] = 0
+			"negative_hp": result.statistics.campaign_health[member] = -1
+			"fallen_alive":
+				_down(member)
+				result.statistics.campaign_health[member] = 1
+				result.build_final_states()
+			"hero_hp": result.hero_states[move.army.roster.hero.hero_id].health = 300.0
+			"infinite_hp": result.statistics.campaign_health[member] = INF
+			"stale_hp": move.army.health[member] = 49.0
 		var raw := result.to_dict()
 		_check(_submit().status == "invalid" and _submit().status == "invalid", "异常拒绝 " + kind)
 		_check(result.to_dict() == raw and move.history.count() == 0 and move.army.ap == 14 and move.army.cell == CONTACT, "拒绝保持原状 " + kind)
@@ -219,23 +299,10 @@ func _invalid_cases() -> void:
 
 func _movement_cases() -> void:
 	_new("enemy_victory")
-	_down(move.army.roster.hero.hero_id)
-	result.build_final_states()
 	var defeat := _submit()
 	var after: StrategyMovementSystem = defeat.movement
 	_check(after.army.cell == Vector2i(12, 10) and after.army.ap == 0 and after.opponent.cell == ENEMY, "沿来路后退，今日行动结束")
-	_check(after.army.hero_rest_days == 3 and after.army.ready_count() == 24 and not after.preview_encounter(), "倒地英雄负伤单列")
-	for i in 3:
-		var turn := StrategyTurnSystem.new()
-		turn.day = 7 + i
-		turn.end_day(after)
-		_check(save.save_game(after, turn.day, true, CAMERA, 0.85), "英雄休整跨日可存")
-		after = save.load_game().movement
-		_check(after.army.hero_rest_days == 2 - i and after.army.ap == 24, "读档不重置休整天数")
-		if i < 2:
-			_check(not after.preview_encounter() and after.preview(CONTACT), "休整可行军，不能再次接敌")
-			after.cancel()
-	_check(after.army.hero_rest_days == 0 and after.preview_encounter(), "英雄休整结束后可再战")
+	_check(after.army.ready_count() == 24 and not after.army.disbanded, "仅战败不解散")
 	_new("enemy_victory", CONTACT, [Vector2i(12, 10)])
 	after = _submit().movement
 	_check(after.army.cell == Vector2i(13, 11) and after.army.ap == 0, "原地接敌绕过岩壁撤向最近安全格")
@@ -254,6 +321,33 @@ func _movement_cases() -> void:
 	_check(after.preview_encounter(), "次日可再战")
 
 
+func _disband_cases() -> void:
+	for outcome in ["player_victory", "enemy_victory", "draw"]:
+		for who in ["player", "enemy", "both"]:
+			_new(outcome)
+			_down(move.army.roster.units[0].unit_id)
+			if who != "enemy":
+				_down(move.army.roster.hero.hero_id)
+			if who != "player":
+				_down(move.opponent.roster.hero.hero_id)
+			result.build_final_states()
+			var res := _submit()
+			_check(res.valid, "英雄阵亡 " + who + " " + outcome + " " + str(res.get("error", "")))
+			if not res.valid:
+				continue
+			var saved := save.load_game(save.AFTER_BATTLE)
+			var after: StrategyMovementSystem = saved.movement
+			var stats := History.tally(res.report.player)
+			_check(stats.dead == 1 and stats.dismissed == (0 if who == "enemy" else 23), "解散者不计入死者")
+			_check(after.army.disbanded == (who != "enemy") and (after.opponent == null) == (who != "player"), "解散独立于胜负")
+			if after.army.disbanded:
+				_check(after.army.ready_count() == 0 and after.army.ap == 0 and not saved.selected and not after.preview(CONTACT), "解散后无行动")
+				_check(not StrategyTurnSystem.new().end_day(after) and after.army.battle_roster() == null, "禁止解散军团复活")
+			else:
+				_check(after.grid.occupied.is_empty() and after.army.ready_count() == 23, "移除敌军占格")
+			_check(Settlement.submit(result, null, after, 7, save).status == "duplicate", "解散战报也只提交一次")
+
+
 func _last_point() -> void:
 	move = StrategyMovementSystem.new(Vector2i(40, 24), StrategyArmyData.starting_at(CONTACT))
 	move.set_opponent(StrategyArmyData.enemy_at(ENEMY))
@@ -267,9 +361,9 @@ func _last_point() -> void:
 	var decision := _submit()
 	_check(decision.valid and decision.report.player.hero_state == "routed", "英雄溃逃单列")
 	var after: StrategyMovementSystem = save.load_game(save.AFTER_BATTLE).movement
-	_check(after.army.cell == ENEMY and after.army.ap == 0 and after.army.hero_rest_days == 0, "最后一点获胜前进不透支")
+	_check(after.army.cell == ENEMY and after.army.ap == 0 and not after.army.disbanded, "最后一点获胜前进不透支")
 	_check(after.preview(CONTACT) and not after.confirm() and after.army.cell == ENEMY, "零点不得免费行军")
-	print("S04_LIMIT ap=1>0 hero=routed rest_reload=3>2>1>0")
+	print("S04_LIMIT ap=1>0 hero=routed")
 
 
 func _interruption() -> void:
@@ -281,14 +375,14 @@ func _interruption() -> void:
 	var failed := Settlement.submit(result, point, move, point.day, InterruptedSave.new(save.path))
 	_check(failed.status == "write_failed" and FileAccess.get_file_as_string(path) == before \
 		and not FileAccess.file_exists(path + ".tmp"), "替换中断保留旧档")
-	_check(move.army.cell == CONTACT and move.army.ap == 14 and move.army.wounded.is_empty() and move.history.count() == 0, "中断无半笔战损")
+	_check(move.army.cell == CONTACT and move.army.ap == 14 and move.army.ready_count() == 24 and move.history.count() == 0, "中断无半笔战损")
 	var retry := _submit()
-	_check(retry.valid and retry.movement.army.wounded.size() == 2 and retry.movement.army.ap == 14, "重试只扣一次")
+	_check(retry.valid and retry.movement.army.ready_count() == 21 and retry.movement.army.ap == 14, "重试只扣一次")
 
 
 func _corrupt_archives() -> void:
 	var raw: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
-	for kind in ["checksum", "duplicate", "hero", "foreign", "missing", "lost_wound", "invalid_days", "wrong_type",
+	for kind in ["checksum", "duplicate", "hero", "foreign", "missing", "missing_hp", "wrong_hp", "wrong_type",
 			"extra_ap", "bonus", "moved", "wrong_army", "wrong_day", "lower_ap", "enemy_ap", "absent_enemy", "wrong_enemy"]:
 		var bad := raw.duplicate(true)
 		match kind:
@@ -296,11 +390,11 @@ func _corrupt_archives() -> void:
 			"duplicate":
 				bad.battle_history.reports.append(bad.battle_history.reports[0])
 				bad.battle_history.checksum = JSON.stringify(bad.battle_history.reports).sha256_text()
-			"hero": bad.wounded.append(bad.hero_id)
-			"foreign": bad.wounded.append("stranger")
+			"hero": bad.health[bad.hero_id] = 0
+			"foreign": bad.health["stranger"] = 5
 			"missing": bad.units.pop_back()
-			"lost_wound": bad.wounded.clear()
-			"invalid_days": bad.hero_rest_days = -1
+			"missing_hp": bad.health.erase(bad.units[0].unit_id)
+			"wrong_hp": bad.health[bad.units[0].unit_id] = 1.5
 			"wrong_type": bad.units[0].unit_type_id = "elite"
 			"extra_ap": bad.ap = 24
 			"bonus": bad.leadership_bonus = 7

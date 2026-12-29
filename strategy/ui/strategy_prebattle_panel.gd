@@ -16,20 +16,20 @@ var notice: Label
 func open(snapshot: StrategyBattleAdapter) -> void:
 	var layout := _frame()
 	var header := _row(_panel(layout, INK, 20))
-	_label(header, "遭遇敌军", 30, Color.WHITE, true)
-	_label(header, "主动接敌     /     平坦草地", 20, LINE)
+	_label(header, "敌军来袭" if snapshot.defending else "遭遇敌军", 30, Color.WHITE, true)
+	_label(header, ("我军防守" if snapshot.defending else "主动接敌") + "     /     平坦草地", 20, LINE)
 
 	var body := VBoxContainer.new()
 	body.add_theme_constant_override("separation", 18)
 	_panel(layout, PAPER, 22).add_child(body)
 	var cards := _row(body)
-	_army_card(cards, "我方军团", TEAL, snapshot.attacker)
+	_army_card(cards, "我方军团", TEAL, snapshot.player)
 	var versus := _panel(cards, INK, 0)
 	versus.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	versus.custom_minimum_size = Vector2(54, 54)
 	versus.get_theme_stylebox("panel").set_corner_radius_all(27)
 	_label(versus, "对", 24, Color.WHITE).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_army_card(cards, "敌方军团", RUST, snapshot.defender)
+	_army_card(cards, "敌方军团", RUST, snapshot.enemy)
 
 	var footer := _row(body)
 	var ap := snapshot.attacker.ap
@@ -37,6 +37,8 @@ func open(snapshot: StrategyBattleAdapter) -> void:
 	var enough := ap >= fee
 	var cost := "当前 %d 点，开战扣 %d 点，剩余 %d 点" % [ap, fee, ap - fee] if enough \
 		else "当前 %d 点，开战需 %d 点，行动力不足" % [ap, fee]
+	if snapshot.defending:
+		cost = "防守不扣点，我军保留 %d 点，敌军开战扣 %d 点" % [snapshot.player.ap, fee]
 	cost_label = _label(footer, cost, 21, INK if enough else RUST, true)
 	var choices: Array[Button] = []
 	if enough:
@@ -92,8 +94,9 @@ func _army_card(parent: Control, title: String, color: Color, army: StrategyArmy
 	_field(rows, "领军英雄", roster.hero.display_name)
 	var types := StrategyBattleAdapter.composition(army.battle_roster())
 	_field(rows, "兵种构成", "\n".join(types) if not types.is_empty() else "无士兵", true)
-	if not army.wounded.is_empty():
-		_field(rows, "随军伤兵", "%d 人 · 不出战，仍占点" % army.wounded.size())
+	_field(rows, "英雄生命", StrategyArmyData.hp_text(army.hero_hp(), BattleUnitData.HERO_MAX_HEALTH))
+	var life := army.soldiers_hp()
+	_field(rows, "士兵总生命", StrategyArmyData.hp_text(life.x, life.y))
 	_field(rows, "领导力占用", "%d / %d 点" % [roster.leadership_used(), roster.hero.effective_leadership()])
 
 

@@ -1,9 +1,7 @@
 class_name StrategyBattleSettlement
 extends RefCounted
 
-## S04 只处理已有战果。所有裁定先在独立地图上完成，通过战后档回读与替换后再交给场景。
-const FATAL_SHARE := 0.4
-
+## 只处理已有战果。所有裁定先在独立地图上完成，通过战后档回读与替换后再交给场景。
 
 static func submit(result: BattleResult, checkpoint: StrategyBattleAdapter, move: StrategyMovementSystem,
 		day: int, saves: StrategySaveSystem) -> Dictionary:
@@ -24,21 +22,22 @@ static func submit(result: BattleResult, checkpoint: StrategyBattleAdapter, move
 		return {"status": "duplicate", "valid": true, "report": saved}
 	if checkpoint == null or not checkpoint.matches_map(move, day) or not checkpoint.matches_result(verified):
 		return _error("invalid", "会战编号、接敌位置或原始参战名单不符")
-	if verified.hero_states.size() != 2 or not _valid_hero(verified, checkpoint.attacker) \
-			or not _valid_hero(verified, checkpoint.defender):
-		return _error("invalid", "英雄编号、阵营或战场状态不符")
+	if not _valid_health(verified, checkpoint):
+		return _error("invalid", "参战人员生命、阵营或战场状态不符")
 	var next := checkpoint.restore_movement()
 	var report := {
 		"battle_id": verified.battle_id, "fingerprint": fingerprint,
-		"day": day, "outcome": verified.outcome,
+		"day": day, "outcome": verified.outcome, "rules": 5, "attacker_id": checkpoint.attacker.roster.army_id,
 		"player": _resolve_army(next.army, verified),
 		"enemy": _resolve_army(next.opponent, verified),
 	}
-	_place_armies(next, checkpoint.previous_cell, report)
+	_place_armies(next, checkpoint.previous_cell, report, checkpoint.defending)
 	_record_position(report.player, next.army)
 	_record_position(report.enemy, next.opponent)
+	if next.opponent.disbanded:
+		next.set_opponent(null)
 	next.history = move.history.with_report(report)
-	if not saves.save_battle(next, day, checkpoint.selected, checkpoint.center, checkpoint.zoom):
+	if not saves.save_battle(next, day, checkpoint.selected and not next.army.disbanded, checkpoint.center, checkpoint.zoom):
 		return _error("write_failed", saves.error)
 	checkpoint.remember_report(report)
 	return {"status": "accepted", "valid": true, "report": report, "movement": next}
@@ -48,52 +47,57 @@ static func _error(status: String, reason: String) -> Dictionary:
 	return {"status": status, "valid": false, "error": reason}
 
 
-static func _valid_hero(result: BattleResult, army: StrategyArmyData) -> bool:
-	var id := army.roster.hero.hero_id
-	var status: Variant = result.hero_states.get(id)
-	return status is Dictionary and status.get("faction_id") == army.roster.faction_id \
-		and status.get("state") == StrategyBattleHistory.HERO_STATES[result.final_states[id]]
-
-
-## 按军团分别四舍五入。以会战号和人员编号作稳定排序，不依赖名单顺序或全局随机数。
-static func _fatalities(army: StrategyArmyData, result: BattleResult) -> Dictionary:
-	var ranked: Array[Dictionary] = []
-	for unit in army.roster.units:
-		var id := unit.unit_id
-		if result.final_states.get(id) == "fallen":
-			ranked.append({"id": id, "key": (result.battle_id + "/" + id).sha256_text()})
-	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.key < b.key)
-	var dead := {}
-	for i in roundi(ranked.size() * FATAL_SHARE):
-		dead[ranked[i].id] = true
-	return dead
+static func _valid_health(result: BattleResult, checkpoint: StrategyBattleAdapter) -> bool:
+	var values: Variant = result.statistics.get("campaign_health")
+	if not values is Dictionary or values.size() != result.final_states.size() or result.hero_states.size() != 2:
+		return false
+	for army: StrategyArmyData in [checkpoint.player, checkpoint.enemy]:
+		var hero := army.roster.hero.hero_id
+		var status: Variant = result.hero_states.get(hero)
+		if not status is Dictionary or status.get("faction_id") != army.roster.faction_id \
+				or status.get("state") != StrategyBattleHistory.HERO_STATES[result.final_states[hero]] \
+				or status.get("health") != values.get(hero) or status.get("max_health") != BattleUnitData.HERO_MAX_HEALTH:
+			return false
+		var limits := army.health_limits()
+		for id in limits:
+			var hp: Variant = values.get(id)
+			if result.final_states[id] == "fallen":
+				if not (hp is int or hp is float) or hp != 0:
+					return false
+			elif not StrategyArmyData.valid_hp(hp, limits[id]):
+				return false
+	return true
 
 
 static func _resolve_army(army: StrategyArmyData, result: BattleResult) -> Dictionary:
 	var roster := army.roster
 	var hero := roster.hero
+	var before := army.health_snapshot()
+	var hp: Dictionary = result.statistics.campaign_health
 	var hero_state: String = result.hero_states[hero.hero_id].state
-	army.hero_rest_days = StrategyBattleHistory.HERO_REST_DAYS if hero_state == "fallen" else 0
-	var dead := _fatalities(army, result)
+	var lost := hero_state == "fallen"
 	var retained: Array[BattleUnitData] = []
 	var people: Array[Dictionary] = []
+	var living := {hero.hero_id: hp[hero.hero_id]}
 	for unit in roster.units:
 		var id := unit.unit_id
-		var state: String = "reserve" if army.wounded.has(id) else result.final_states[id]
-		var fate := "ready"
-		if dead.has(id):
-			fate = "dead"
-		else:
+		var state: String = result.final_states[id]
+		var fate := "dead" if state == "fallen" else ("dismissed" if lost else "ready")
+		if fate == "ready":
 			retained.append(unit)
-			if state in ["reserve", "fallen"]:
-				army.wounded[id] = true
-				fate = "wounded"
-		people.append({"id": id, "type": unit.unit_type_id, "state": state, "fate": fate})
-	roster.units = retained
+			living[id] = hp[id]
+		people.append({"id": id, "type": unit.unit_type_id, "state": state, "fate": fate,
+			"hp": hp[id], "start_hp": before[id]})
+	if lost:
+		army.disband()
+	else:
+		roster.units = retained
+		army.restore_health(living)
 	return {
 		"army_id": roster.army_id, "hero_id": hero.hero_id, "hero_name": hero.display_name,
-		"hero_state": hero_state, "capacity": hero.effective_leadership(), "people": people,
-		"before": [army.cell.x, army.cell.y], "action": "hold",
+		"hero_state": hero_state, "hero_hp": hp[hero.hero_id], "hero_start_hp": before[hero.hero_id],
+		"capacity": hero.effective_leadership(), "people": people,
+		"before": [army.cell.x, army.cell.y], "action": "disband" if lost else "hold",
 	}
 
 
@@ -102,36 +106,37 @@ static func _record_position(side: Dictionary, army: StrategyArmyData) -> void:
 	side.ap = army.ap
 
 
-static func _place_armies(move: StrategyMovementSystem, previous: Vector2i, report: Dictionary) -> void:
-	var player := move.army
-	var enemy := move.opponent
-	match report.outcome:
-		"player_victory":
-			var target := enemy.cell
-			var retreat := _retreat_cell(move.grid, enemy.cell, player.cell, StrategyGrid.NONE)
-			if retreat == StrategyGrid.NONE:
-				# 封闭死角保留残军和占格，胜方不与其重叠。
-				enemy.trapped = true
-				report.enemy.action = "trapped"
-			else:
-				enemy.cell = retreat
-				enemy.trapped = false
-				move.revalidate()
-				player.cell = target
-				player.trapped = false
-				report.player.action = "advance"
-				report.enemy.action = "retreat"
-		"enemy_victory":
-			var retreat := _retreat_cell(move.grid, player.cell, enemy.cell, previous)
-			player.ap = 0
-			player.trapped = retreat == StrategyGrid.NONE
-			if not player.trapped:
-				player.cell = retreat
-			report.player.action = "trapped" if player.trapped else "retreat"
-		"draw":
-			move.draw_opponent = enemy.roster.army_id
-			report.player.action = "draw"
-			report.enemy.action = "draw"
+## 进攻方胜利才进占。双方英雄生死独立于原战场判定的胜负。
+static func _place_armies(move: StrategyMovementSystem, previous: Vector2i, report: Dictionary, defending: bool) -> void:
+	if report.outcome == "draw":
+		if not move.army.disbanded and not move.opponent.disbanded:
+			move.draw_opponent = move.opponent.roster.army_id
+		for side: Dictionary in [report.player, report.enemy]:
+			if side.action != "disband":
+				side.action = "draw"
+		return
+	var won: bool = report.outcome == "player_victory"
+	var winner := move.army if won else move.opponent
+	var loser := move.opponent if won else move.army
+	var winning: Dictionary = report.player if won else report.enemy
+	var losing: Dictionary = report.enemy if won else report.player
+	var target := loser.cell
+	var attack_won := won != defending
+	if not loser.disbanded:
+		var grid := StrategyGrid.new(move.bounds.size, move.grid.blocked.keys(), [winner.cell])
+		var retreat := _retreat_cell(grid, target, winner.cell, StrategyGrid.NONE if attack_won else previous)
+		loser.ap = 0
+		loser.trapped = retreat == StrategyGrid.NONE
+		if loser.trapped:
+			losing.action = "trapped"
+			return
+		loser.cell = retreat
+		losing.action = "retreat"
+	if attack_won and not winner.disbanded:
+		winner.cell = target
+		winner.trapped = false
+		winning.action = "advance"
+	move.revalidate()
 
 
 ## 当前地图只有两军。优先沿来路退一格，再按远离胜方、固定四邻顺序择空格。

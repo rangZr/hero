@@ -30,6 +30,8 @@ func _run() -> void:
 	await _press("开始游戏")
 	await _press("战役")
 	map = current_scene
+	# 本用例连续过周验证自动档轮换，保留静止守军。敌军来袭周档另有场景测试。
+	map.enemy_ai_enabled = false
 	_check(map.saves == saves and map.turns.day == 1 and not saves.has_weekly(), "新局不自动存档")
 	await _terrain_and_day_change()
 	await _picker()

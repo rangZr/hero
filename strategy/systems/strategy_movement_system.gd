@@ -30,8 +30,8 @@ func _init(size: Vector2i, data: StrategyArmyData, duration: float = 0.18,
 
 
 func set_opponent(other: StrategyArmyData) -> bool:
-	if other != null and (not bounds.has_point(other.cell) or grid.blocked.has(other.cell) \
-			or other.cell == army.cell or not army.distinct_from(other)):
+	if other != null and (not bounds.has_point(other.cell) or grid.blocked.has(other.cell) or other.disbanded \
+			or (not army.disbanded and other.cell == army.cell) or not army.distinct_from(other)):
 		return false
 	opponent = other
 	revalidate()
@@ -40,7 +40,7 @@ func set_opponent(other: StrategyArmyData) -> bool:
 
 ## 暂停和预览期间目标也可能失效。占格改变时替换网格，同时使可达范围缓存失效。
 func revalidate() -> bool:
-	var invalid := encounter != null and not encounter.valid_target(army, opponent)
+	var invalid := encounter != null and not valid_encounter()
 	var changed := not grid.occupied.is_empty() if opponent == null else not grid.occupied.has(opponent.cell)
 	if changed:
 		var cells: Array[Vector2i] = []
@@ -54,15 +54,37 @@ func revalidate() -> bool:
 
 
 func encounter_blocker() -> String:
+	if army.disbanded:
+		return "领军英雄已阵亡，军团已解散"
 	if opponent == null or opponent.roster == null:
 		return "目标已离开"
 	if draw_opponent == opponent.roster.army_id:
 		return "今日两军已战平，不能再次交战"
-	if army.hero_rest_days > 0:
-		return "我方英雄负伤，还需休整 %d 日才能再战" % army.hero_rest_days
-	if opponent.hero_rest_days > 0:
-		return "敌方英雄负伤，%d 日后可再战" % opponent.hero_rest_days
 	return ""
+
+
+func defending() -> bool:
+	return encounter != null and encounter.defender_id == army.roster.army_id
+
+
+func valid_encounter() -> bool:
+	if encounter == null or not encounter_blocker().is_empty():
+		return false
+	if defending():
+		return state == State.CONTACT and encounter.can_contact(opponent, army)
+	return encounter.valid_target(army, opponent)
+
+
+func receive_attack(order: StrategyEncounterSystem, announce := true) -> bool:
+	if order == null or not encounter_blocker().is_empty() or state == State.CONTACT \
+			or opponent.ap < StrategyEncounterSystem.BATTLE_COST or not order.can_contact(opponent, army):
+		return false
+	cancel()
+	encounter = order
+	state = State.CONTACT
+	if announce:
+		contact_reached.emit(encounter)
+	return true
 
 
 func preview_encounter() -> bool:
@@ -98,7 +120,7 @@ func today_end() -> Vector2i:
 
 
 func preview(target: Vector2i) -> bool:
-	if state == State.CONTACT:
+	if army.disbanded or state == State.CONTACT:
 		return false
 	cancel()
 	revalidate()
@@ -116,7 +138,7 @@ func _valid_step() -> bool:
 
 func confirm() -> bool:
 	revalidate()
-	if state not in [State.PREVIEW, State.PAUSED]:
+	if army.disbanded or state not in [State.PREVIEW, State.PAUSED]:
 		return false
 	if route.is_empty():
 		return _contact()

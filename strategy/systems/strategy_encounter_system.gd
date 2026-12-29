@@ -16,7 +16,7 @@ var previous_cell: Vector2i
 
 
 static func hostile(first: StrategyArmyData, second: StrategyArmyData) -> bool:
-	if first == null or second == null or first.roster == null or second.roster == null:
+	if first == null or second == null or first.disbanded or second.disbanded or first.roster == null or second.roster == null:
 		return false
 	var a := first.roster
 	var b := second.roster

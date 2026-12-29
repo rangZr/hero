@@ -9,8 +9,13 @@ var center: Vector2
 var zoom: float
 var selected: bool
 var previous_cell: Vector2i
-var attacker: StrategyArmyData
-var defender: StrategyArmyData
+var player: StrategyArmyData
+var enemy: StrategyArmyData
+var defending := false
+var attacker: StrategyArmyData:
+	get: return enemy if defending else player
+var defender: StrategyArmyData:
+	get: return player if defending else enemy
 var charged := false
 var _size: Vector2i
 var _step_duration: float
@@ -22,7 +27,8 @@ var _receipt: Dictionary = {}
 
 static func capture(move: StrategyMovementSystem, date: int, focus: Vector2,
 		scale: float, selection: bool) -> StrategyBattleAdapter:
-	if not _valid_contact(move):
+	if not _valid_contact(move) or not move.history.agrees_with(move.army, date) \
+			or not move.history.agrees_with(move.opponent, date):
 		return null
 	var snapshot := StrategyBattleAdapter.new()
 	snapshot.day = date
@@ -30,8 +36,9 @@ static func capture(move: StrategyMovementSystem, date: int, focus: Vector2,
 	snapshot.zoom = scale
 	snapshot.selected = selection
 	snapshot.previous_cell = move.encounter.previous_cell
-	snapshot.attacker = move.army.duplicate_data()
-	snapshot.defender = move.opponent.duplicate_data()
+	snapshot.player = move.army.duplicate_data()
+	snapshot.enemy = move.opponent.duplicate_data()
+	snapshot.defending = move.defending()
 	snapshot._size = move.bounds.size
 	snapshot._step_duration = move.seconds_per_step
 	snapshot._history = move.history
@@ -44,7 +51,8 @@ static func _valid_contact(move: StrategyMovementSystem) -> bool:
 		return false
 	var a := move.army
 	var b := move.opponent
-	return move.encounter.can_contact(a, b) and move.route.is_empty() and move.encounter_blocker().is_empty() \
+	return move.valid_encounter() and StrategyEncounterSystem.adjacent(a.cell, b.cell) \
+		and move.encounter.contact_cell == (b.cell if move.defending() else a.cell) and move.route.is_empty() \
 		and move.grid.walkable(a.cell) and move.grid.occupied.has(b.cell) \
 		and move.bounds.has_point(b.cell) and not move.grid.blocked.has(b.cell) \
 		and a.distinct_from(b) and a.roster.faction_id == "player" and a.roster.control_mode == "player" \
@@ -68,9 +76,10 @@ static func composition(roster: BattleArmyData) -> Array[String]:
 func matches_map(move: StrategyMovementSystem, date: int) -> bool:
 	return date == day and _valid_contact(move) and move.history == _history and move.bounds.size == _size \
 		and move.grid.blocked.keys() == _blocked and move.encounter.previous_cell == previous_cell \
-		and move.army.cell == attacker.cell and move.opponent.cell == defender.cell \
-		and move.army.ap == attacker.ap - (COST if charged else 0) and move.opponent.ap == defender.ap \
-		and move.army.same_personnel(attacker) and move.opponent.same_personnel(defender)
+		and move.defending() == defending and move.army.cell == player.cell and move.opponent.cell == enemy.cell \
+		and move.army.ap == player.ap - (COST if charged and not defending else 0) \
+		and move.opponent.ap == enemy.ap - (COST if charged and defending else 0) \
+		and move.army.same_personnel(player) and move.opponent.same_personnel(enemy)
 
 
 ## 仅在进入部署时分配一次会战编号。重复点击不能重发请求。
@@ -80,7 +89,11 @@ func build_request(move: StrategyMovementSystem, date: int) -> BattleRequest:
 	var id := "camp-" + Crypto.new().generate_random_bytes(16).hex_encode()
 	var request := BattleRequest.new(id, randi())
 	request.source = "campaign"
-	request.armies = [attacker.battle_roster(), defender.battle_roster()]
+	# 战场控制顺序固定为玩家、敌方。战略上的主动方只改变进退方向与付费方。
+	request.armies = [player.battle_roster(), enemy.battle_roster()]
+	var health := player.health_snapshot()
+	health.merge(enemy.health_snapshot())
+	request.metadata = {"campaign_health": health, "attacker_id": attacker.roster.army_id}
 	if not request.validate().valid:
 		return null
 	request.map_size = BattleScene.recommended_map_size(request)
@@ -103,7 +116,8 @@ func can_start(move: StrategyMovementSystem, date: int, request: BattleRequest) 
 func charge_started(move: StrategyMovementSystem, battle_id: String) -> bool:
 	if charged or _request == null or battle_id != _request.battle_id or not matches_map(move, day):
 		return false
-	move.army.ap -= COST
+	var payer := move.opponent if defending else move.army
+	payer.ap -= COST
 	charged = true
 	return true
 
@@ -131,9 +145,10 @@ func receipt(battle_id: String) -> Dictionary:
 
 ## 正常返回沿用冻结的地图。若部署期间数据被其他调用方改动，从独立副本恢复。
 func restore_movement() -> StrategyMovementSystem:
-	var move := StrategyMovementSystem.new(_size, attacker.duplicate_data(), _step_duration, _blocked)
+	var move := StrategyMovementSystem.new(_size, player.duplicate_data(), _step_duration, _blocked)
 	move.history = _history
-	move.set_opponent(defender.duplicate_data())
+	move.set_opponent(enemy.duplicate_data())
 	if charged:
-		move.army.ap -= COST
+		var payer := move.opponent if defending else move.army
+		payer.ap -= COST
 	return move

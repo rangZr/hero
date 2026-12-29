@@ -9,9 +9,10 @@ const TITLES := {"player_victory": "战斗胜利", "enemy_victory": "战斗失�
 const METRICS := {"deployed": "出战士兵", "surviving": "仍在场", "fallen": "倒下", "evacuated": "撤离", "routed": "溃逃"}
 const STATES := {"surviving": "仍在场", "fallen": "倒下", "evacuated": "撤离", "routed": "溃逃",
 	"reserve": "未出战", "active": "仍在场", "scattered": "撤离"}
-const HERO_FATES := {"active": "存活", "fallen": "负伤，休整 %d 日" % StrategyBattleHistory.HERO_REST_DAYS,
+const HERO_FATES := {"active": "存活", "fallen": "阵亡",
 	"routed": "溃逃归队", "scattered": "撤离归队"}
-const ACTIONS := {"advance": "前进至", "hold": "留在", "retreat": "撤退至", "trapped": "受困于", "draw": "原地停留于"}
+const ACTIONS := {"advance": "前进至", "hold": "留在", "retreat": "撤退至", "trapped": "受困于",
+	"draw": "原地停留于", "disband": "解散于"}
 
 var title: Label
 var record_label: Label
@@ -69,16 +70,16 @@ func open(history: StrategyBattleHistory, reviewing: bool) -> void:
 	losses = _line(body, "战后裁定", INK)
 	roster = _line(body, "返回地图", TEAL)
 	details = Tree.new()
-	details.columns = 4
+	details.columns = 5
 	details.hide_root = true
 	details.select_mode = Tree.SELECT_ROW
 	details.column_titles_visible = true
 	details.custom_minimum_size.y = 254
 	details.add_theme_font_size_override("font_size", 17)
 	details.add_theme_stylebox_override("panel", _style(INK, LINE, 8))
-	for i in 4:
-		details.set_column_title(i, ["人员编号", "身份与兵种", "战场记录", "战后去向"][i])
-		details.set_column_expand_ratio(i, [4, 2, 2, 2][i])
+	for i in 5:
+		details.set_column_title(i, ["人员编号", "身份与兵种", "战场记录", "战前 → 战后生命", "战后去向"][i])
+		details.set_column_expand_ratio(i, [5, 3, 2, 3, 3][i])
 	body.add_child(details)
 	details.hide()
 	var footer := _row(body)
@@ -109,7 +110,10 @@ func _browse(offset: int) -> void:
 	_index = clampi(_index + offset, 0, _history.count() - 1)
 	_report = _history.at(_index)
 	title.text = TITLES[_report.outcome]
-	record_label.text = "第 %d 日     /     第 %d 场     /     按人员编号核对" % [_report.day, _index + 1]
+	var mode := "我军防守" if _report.get("attacker_id") == _report.enemy.army_id else "我军进攻"
+	if not _report.has("rules"):
+		mode = "旧版战报"
+	record_label.text = "第 %d 日     /     第 %d 场     /     %s" % [_report.day, _index + 1, mode]
 	record_label.tooltip_text = _report.battle_id
 	if _older != null:
 		_older.disabled = _index == 0
@@ -127,16 +131,25 @@ func _show_army(player: bool) -> void:
 	var stats := StrategyBattleHistory.tally(side)
 	for key in metrics:
 		metrics[key].text = str(stats[key])
-	hero.text = "英雄  %s   ·   %s" % [side.hero_name, HERO_FATES[side.hero_state]]
+	hero.text = "英雄  %s   ·   %s" % [side.hero_name, _hero_fate(side)]
+	if side.has("hero_hp"):
+		hero.text += "   " + StrategyArmyData.hp_text(side.hero_hp, BattleUnitData.HERO_MAX_HEALTH)
 	hero.tooltip_text = "%s   %s" % [side.hero_name, side.hero_id]
-	losses.text = "阵亡 %d 人，新增负伤 %d 人，撤离归队 %d 人，溃逃归队 %d 人" % [
-		stats.dead, stats.wounded, stats.evacuated, stats.routed]
-	roster.text = "在编 %d 兵，可战 %d 兵，随军伤兵 %d 人，领导力占用 %d / %d 点" % [
-		stats.enrolled, stats.ready, stats.wounded + stats.reserve, stats.used, side.capacity]
+	losses.text = "阵亡 %d 人，撤离归队 %d 人，溃逃归队 %d 人" % [stats.dead, stats.evacuated, stats.routed]
+	roster.text = "在编 %d 兵，领导力占用 %d / %d 点" % [stats.enrolled, stats.used, side.capacity]
+	if side.action == "disband":
+		losses.text = "士兵阵亡 %d 人，幸存 %d 人随军团解散离队" % [stats.dead, stats.dismissed]
+		roster.text = "领军英雄阵亡，军团已解散"
+	elif _report.has("rules"):
+		roster.text += "，存活人员保留战后生命值"
+	else:
+		losses.text += "，旧制留队 %d 人" % (stats.wounded + stats.reserve)
 	location.text = "%s%s (%d, %d)" % ["我军" if player else "敌军", ACTIONS[side.action], side.after[0], side.after[1]]
-	if player:
+	if player and side.action != "disband":
 		location.text += "    " + ("当日行动结束" if _report.outcome == "enemy_victory" else "战后余 %d 点" % side.ap)
-	if _report.outcome == "draw":
+	if player and _report.enemy.action == "disband":
+		location.text += "    敌军已解散"
+	elif _report.outcome == "draw" and side.action != "disband":
 		location.text += "    当日不可再战"
 	elif _report.enemy.action == "trapped" and player:
 		location.text += "    敌军受困"
@@ -160,28 +173,40 @@ func _toggle_details() -> void:
 func _fill_details(side: Dictionary) -> void:
 	details.clear()
 	var root := details.create_item()
-	_person(root, side.hero_id, "英雄 · " + side.hero_name, side.hero_state, HERO_FATES[side.hero_state])
+	_person(root, side.hero_id, "英雄 · " + side.hero_name, side.hero_state, _hero_fate(side),
+		side.get("hero_start_hp"), side.get("hero_hp"))
 	for person in side.people:
 		var fate := "仍可出战"
 		if person.fate == "dead":
 			fate = "阵亡"
+		elif person.fate == "dismissed":
+			fate = "归队后解散" if person.state in ["routed", "evacuated"] else "解散离队"
 		elif person.fate == "wounded":
-			fate = "随军负伤" if person.state == "fallen" else "原伤留队"
+			fate = "旧制留队"
 		elif person.state in ["routed", "evacuated"]:
 			fate = STATES[person.state] + "归队"
-		_person(root, person.id, BattleUnitData.KNOWN_UNIT_TYPES[person.type].display_name, person.state, fate)
+		_person(root, person.id, BattleUnitData.KNOWN_UNIT_TYPES[person.type].display_name, person.state, fate,
+			person.get("start_hp"), person.get("hp"))
 	details.scroll_to_item(root.get_first_child())
 
 
-func _person(parent: TreeItem, id: String, kind: String, state: String, fate: String) -> void:
+func _hero_fate(side: Dictionary) -> String:
+	if not _report.has("rules") and side.hero_state == "fallen":
+		return "旧制留队"
+	return HERO_FATES[side.hero_state]
+
+
+func _person(parent: TreeItem, id: String, kind: String, state: String, fate: String,
+		start: Variant, hp: Variant) -> void:
 	var item := details.create_item(parent)
 	item.set_text(0, id)
 	item.set_text(1, kind)
 	item.set_text(2, STATES[state])
-	item.set_text(3, fate)
+	item.set_text(3, "旧档未记录" if hp == null else StrategyArmyData.life_number(start) + " → " + StrategyArmyData.life_number(hp))
+	item.set_text(4, fate)
 	item.set_tooltip_text(0, id)
 	if state in ["fallen", "reserve"]:
-		item.set_custom_color(3, Color("#ffad98") if fate == "阵亡" else Color("#ffdb8a"))
+		item.set_custom_color(4, Color("#ffad98") if fate == "阵亡" else Color("#ffdb8a"))
 
 
 func open_failure(reason: String, retryable: bool) -> void:

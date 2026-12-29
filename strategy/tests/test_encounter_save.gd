@@ -53,7 +53,8 @@ func _roundtrip(move: StrategyMovementSystem, day := 7) -> StrategyMovementSyste
 	_check(restored.army != move.army and restored.opponent != move.opponent, "两军恢复独立数据副本")
 	_check(restored.army.roster.to_dict() == move.army.roster.to_dict(), "玩家名单逐人一致")
 	_check(restored.opponent.roster.to_dict() == move.opponent.roster.to_dict(), "敌军名单逐人一致")
-	_check(restored.opponent.ap == 17 and restored.opponent.cell == ENEMY, "恢复敌军位置和行动力")
+	_check(restored.opponent.ap == (17 if day == 7 else 24) and restored.opponent.ap == move.opponent.ap \
+		and restored.opponent.cell == ENEMY, "恢复敌军位置和行动力，过日双方均回满")
 	_check(restored.army.ap == move.army.ap and restored.army.cell == move.army.cell, "恢复玩家整格和行动力")
 	_check(restored.grid.occupied.has(ENEMY) and not restored.grid.blocked.has(ENEMY), "恢复动态占格")
 	_check(restored.route == move.route and restored.fraction == 0.0, "恢复原路线，不执行半步")

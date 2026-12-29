@@ -1,6 +1,9 @@
 extends "res://strategy/tests/test_campaign_scene.gd"
 
-## 用真实部署和战场胜负逻辑复现 v0.4 线框，再从战后档继续第二场会战。
+## 用原部署和战场胜负逻辑复现 3 名士兵倒下，测试低血量再战及过周敌军来袭。
+const EVACUATED := "campaign_soldier_0004"
+const SURVIVOR := "campaign_soldier_0005"
+const ENEMY_SURVIVOR := "enemy_campaign_soldier_0001"
 var store_slot: StrategySaveSystem
 var files: Array[String] = []
 
@@ -62,12 +65,19 @@ func _win(sample: bool) -> void:
 	var index := 0
 	for unit in scene.units:
 		if unit.data.faction_id == "enemy":
+			if sample and unit.data.unit_id == ENEMY_SURVIVOR:
+				unit.apply_damage(43.5, scene.combat_system.elapsed)
 			unit.mark_scattered()
+		elif sample and unit.data.is_hero:
+			unit.apply_damage(127.5, scene.combat_system.elapsed)
 		elif sample and not unit.data.is_hero:
 			if index < 3:
 				unit.apply_damage(unit.health, scene.combat_system.elapsed)
 			elif index == 3:
+				unit.apply_damage(61.25, scene.combat_system.elapsed)
 				unit.mark_scattered()
+			elif index == 4:
+				unit.apply_damage(7.5, scene.combat_system.elapsed)
 			index += 1
 	while not scene.combat_finished:
 		await process_frame
@@ -86,7 +96,8 @@ func _first_battle() -> void:
 	map.saves = interrupted
 	await _win(true)
 	_check(map.pending_result.battle_id == id and map.checkpoint != null and map.movement.history.count() == 0, "写档失败保留结算现场")
-	_check(map.movement.army.cell == CONTACT and map.movement.army.ap == 14 and map.movement.army.wounded.is_empty(), "失败不部分提交")
+	_check(map.movement.army.cell == CONTACT and map.movement.army.ap == 14 and map.movement.army.health.is_empty() \
+		and map.movement.army.ready_count() == 24, "失败不部分提交")
 	_check(not FileAccess.file_exists(battle_slot) and not FileAccess.file_exists(battle_slot + ".tmp"), "未发布残缺战后档")
 	_key(KEY_ESCAPE)
 	_key(KEY_F5)
@@ -98,8 +109,10 @@ func _first_battle() -> void:
 	_check(panel.title.text == "战斗胜利" and "25 人" in panel.player_button.text and "25 人" in panel.enemy_button.text, "面板分别显示双方总人数")
 	_check(panel.metrics.deployed.text == "24" and panel.metrics.surviving.text == "20" and panel.metrics.fallen.text == "3" \
 		and panel.metrics.evacuated.text == "1" and panel.metrics.routed.text == "0", "战场记录匹配线框")
-	_check("阵亡 1 人" in panel.losses.text and "新增负伤 2 人" in panel.losses.text and "撤离归队 1 人" in panel.losses.text, "伤亡分配")
-	_check("在编 23 兵" in panel.roster.text and "可战 21 兵" in panel.roster.text and "23 / 150" in panel.roster.text, "编制和占点")
+	_check("阵亡 3 人" in panel.losses.text and "负伤" not in panel.losses.text and "撤离归队 1 人" in panel.losses.text, "倒下全阵亡")
+	_check("在编 21 兵" in panel.roster.text and "21 / 150" in panel.roster.text, "编制和占点")
+	_check(map.movement.army.health[EVACUATED] == 38.75 and map.movement.army.health[SURVIVOR] == 92.5 \
+		and map.movement.army.hero_hp() == 322.5 and map.movement.opponent.health[ENEMY_SURVIVOR] == 56.5, "战场真实逐人生命")
 	_check("王旗骑士" in panel.hero.text and "存活" in panel.hero.text and "14 点" in panel.location.text, "英雄状态和行动力")
 	await _press("查看明细")
 	_check(panel.details.visible and panel.details.get_root().get_child_count() == 25, "逐人表有 1 将 24 兵")
@@ -109,6 +122,8 @@ func _first_battle() -> void:
 		await _frames()
 		for row in panel.details.get_root().get_children():
 			_check(expected.has(row.get_text(0)), "明细不能重号")
+			if row.get_text(0) == EVACUATED:
+				_check("38.75" in row.get_text(3) and row.get_text(4) == "撤离归队", "撤离者生命和去向")
 			expected.erase(row.get_text(0))
 	_check(expected.is_empty() and "敌方旗将" in panel.hero.text and panel.metrics.evacuated.text == "24", "敌方明细与英雄撤离")
 	_key(KEY_ESCAPE)
@@ -122,7 +137,15 @@ func _first_battle() -> void:
 	_check(map.movement.army.cell == ENEMY and map.movement.army.ap == 14 and map.movement.opponent.cell == Vector2i(15, 10), "无额外路费")
 	_check(map.token.position == StrategyRoute.center(ENEMY) and map.enemy_token.position == StrategyRoute.center(Vector2i(15, 10)), "双方棋子同步")
 	_check(FileAccess.file_exists(battle_slot) and not FileAccess.file_exists(slot) and not map.saves.has_weekly(), "仅存在战后档")
-	print("S04_FIRST field=20/3/1/0 enrolled=23 ready=21 leadership=23 position=", map.movement.army.cell, " ap=", map.movement.army.ap)
+	await _press("军团详情")
+	var list := map.army_panel.details.get_root()
+	_check(list.get_child_count() == 22 and not map.can_process(), "无阵亡者，仅列现役 1 将 21 兵")
+	_check("322.5" in list.get_child(0).get_text(2) and "412.5" in list.get_child(0).get_text(4), "英雄次日预计回复 90")
+	_check("38.75" in list.get_child(1).get_text(2) and "58.75" in list.get_child(1).get_text(4), "普通兵次日预计回复 20")
+	_key(KEY_ESCAPE)
+	await _frames()
+	_check(map.army_panel == null and map.can_process(), "军团详情恢复地图")
+	print("S04_FIRST field=20/3/1/0 enrolled=21 ready=21 leadership=21 position=", map.movement.army.cell, " ap=", map.movement.army.ap)
 
 
 func _resume_battle_slot() -> void:
@@ -134,7 +157,7 @@ func _resume_battle_slot() -> void:
 	await _press("载入存档")
 	await _choose_slot(store_slot.AFTER_BATTLE)
 	map = current_scene as StrategyMap
-	_check(map.movement.army.ap == 14 and map.movement.army.wounded.size() == 2 and map.turns.day == 7, "仅战后档从主菜单恢复")
+	_check(map.movement.army.ap == 14 and map.movement.army.health[EVACUATED] == 38.75 and map.turns.day == 7, "仅战后档从主菜单恢复")
 	var before := FileAccess.get_file_as_string(battle_slot)
 	await _press("战报")
 	await _press("查看明细")
@@ -153,7 +176,8 @@ func _choose_slot(index: int) -> void:
 
 func _second_battle() -> void:
 	var enemy := map.movement.opponent.cell
-	var wounded := map.movement.army.wounded.duplicate()
+	var health := map.movement.army.health_snapshot()
+	health.merge(map.movement.opponent.health_snapshot())
 	var first := map.movement.history.latest()
 	_right(enemy)
 	_right(enemy)
@@ -161,15 +185,18 @@ func _second_battle() -> void:
 	var labels: Array[String] = []
 	for label in map.prebattle.find_children("*", "Label", true, false):
 		labels.append(label.text)
-	_check(labels.has("1 将  21 兵") and labels.has("23 / 150 点") and labels.has("随军伤兵"), "二战面板分列出战和随军伤员")
+	_check(labels.has("1 将  21 兵") and labels.has("21 / 150 点") and labels.has("英雄生命") and labels.has("士兵总生命"), "二战展示生命与人数")
 	await _press("进入部署")
 	var scene := map.battle
 	_check(scene.units.size() == 47 and scene.deployment_valid() and scene.current_request.battle_id != first.battle_id, "二战全部可战人员入场")
-	for id in wounded:
-		_check(not scene.current_request.personnel_ids().has(id), "不派旧伤员")
+	for unit in scene.units:
+		_check(health.has(unit.data.unit_id) and unit.health == health[unit.data.unit_id], "二战逐人血量一致")
+	for person in first.player.people:
+		if person.state == "fallen":
+			_check(not scene.current_request.personnel_ids().has(person.id), "不复活死者")
 	await _win(false)
-	_check(map.movement.history.count() == 2 and map.movement.army.wounded == wounded and map.movement.army.ap == 13, "二战不重扣旧伤亡")
-	_check(map.report_panel.metrics.deployed.text == "21" and "随军伤兵 2 人" in map.report_panel.roster.text, "战报区分旧伤和本次出战")
+	_check(map.movement.history.count() == 2 and map.movement.army.health[EVACUATED] == 38.75 and map.movement.army.ap == 13, "二战不重扣旧伤亡")
+	_check(map.report_panel.metrics.deployed.text == "21" and "在编 21 兵" in map.report_panel.roster.text, "战后无补员")
 	await _press("返回地图")
 	await _press("战报")
 	await _press("上一场")
@@ -191,14 +218,25 @@ func _march_and_reload() -> void:
 	var manual := FileAccess.get_file_as_string(slot)
 	var auto := FileAccess.get_file_as_string(battle_slot)
 	await _press("结束一日")
+	while map.enemy_turn != null:
+		await process_frame
+	await _frames()
 	_check(map.turns.day == 8 and map.saves.has_weekly(), "战后跨周自动保存")
+	_check(map.prebattle != null and map.movement.defending(), "跨周完成敌军进攻才自动保存")
+	_check(map.movement.army.health[EVACUATED] == 58.75 and map.movement.army.hero_hp() == 412.5 \
+		and map.movement.army.health_snapshot()[SURVIVOR] == 100.0 and map.movement.opponent.health[ENEMY_SURVIVOR] == 76.5,
+		"20% 次日回复，双方生效且封顶")
+	await _press("返回地图")
 	await _press("读档")
 	await _choose_slot(1)
 	_check(map.turns.day == 8 and map.movement.army.ap == 24 and map.movement.history.count() == 2, "周档恢复历史")
+	_check(map.movement.defending() and map.movement.army.health[EVACUATED] == 58.75, "周档不重跑回血")
+	await _press("返回地图")
 	await _press("读档")
 	await _choose_slot(map.saves.AFTER_BATTLE)
 	_check(map.turns.day == 7 and map.movement.army.ap == 13 and map.movement.army.cell == Vector2i(15, 10), "战后档保留战后原位")
 	_key(KEY_F9)
 	await _frames()
-	_check(map.movement.army.cell == target and map.movement.army.ap == 11 and map.movement.army.wounded.size() == 2, "F9 优先手动进度")
+	_check(map.movement.army.cell == target and map.movement.army.ap == 11 and map.movement.army.health[EVACUATED] == 38.75, "F9 优先手动进度")
+	print("S04_HEALTH player=38.75>58.75 capped=92.5>100 hero=322.5>412.5 enemy=56.5>76.5 reloaded=true")
 	_check(FileAccess.get_file_as_string(slot) == manual and FileAccess.get_file_as_string(battle_slot) == auto, "三个槽位相互独立")

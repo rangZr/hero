@@ -25,6 +25,8 @@ func _run() -> void:
 		await _press("开始游戏")
 		await _press("战役")
 		map = current_scene as StrategyMap
+		# S02 用静止守军核对原路线。默认开启主动 AI 的场景由 test_enemy_turn_scene.gd 覆盖。
+		map.enemy_ai_enabled = false
 		map.saves.path = slot
 		arrivals = 0
 		map.movement.contact_reached.connect(_count_contact)

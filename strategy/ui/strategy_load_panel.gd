@@ -57,6 +57,9 @@ func open(saves: StrategySaveSystem) -> void:
 			caption = "战后自动"
 		if entry.is_empty():
 			caption += "     ·     " + saves.error
+		elif entry.army.disbanded:
+			caption += "     第 %d 周    第 %d 日      我军已解散，可复看战报" % [
+				StrategyTurnSystem.week_for(entry.day), entry.day]
 		else:
 			caption += "     第 %d 周    第 %d 日      位置 %s      行动力 %d" % [
 				StrategyTurnSystem.week_for(entry.day), entry.day, entry.army.cell, entry.army.ap]

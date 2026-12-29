@@ -99,6 +99,7 @@ func _test_rosters() -> void:
 func _test_isolation() -> void:
 	var move := _move()
 	move.army.roster.hero.skill_ids.append("rally")
+	move.army.health[move.army.roster.units[0].unit_id] = 18.75
 	var snapshot := _capture(move)
 	var request := snapshot.build_request(move, 7)
 	var id := request.battle_id
@@ -107,6 +108,11 @@ func _test_isolation() -> void:
 	_check(request.validate().valid and request.personnel_ids().size() == 50 and request.map_size == Vector2(64, 64), "草地会战")
 	var decoded := BattleRequestCodec.from_dict(request.to_dict())
 	_check(decoded.valid and decoded.warnings.is_empty() and decoded.request.to_dict() == request.to_dict(), "现有编解码往返")
+	var soldier_id := move.army.roster.units[0].unit_id
+	_check(request.metadata.campaign_health.size() == 50 and request.metadata.campaign_health[soldier_id] == 18.75, "请求保留受损人员生命")
+	request.metadata.campaign_health[soldier_id] = 100.0
+	_check(not snapshot.can_start(move, 7, request) and move.army.health[soldier_id] == 18.75, "篡改生命不污染快照或进场")
+	request.metadata.campaign_health[soldier_id] = 18.75
 	_check(snapshot.build_request(move, 7) == null and _capture(move).build_request(move, 7).battle_id != id, "单次请求和重进新编号")
 	request.armies[0].hero.skill_ids.clear()
 	request.armies[1].units[0].unit_id = "changed"
@@ -123,7 +129,7 @@ func _test_isolation() -> void:
 
 
 func _test_stale() -> void:
-	for change in ["日期", "来路", "位置", "目标", "点数", "名单", "兵种", "取消"]:
+	for change in ["日期", "来路", "位置", "目标", "点数", "名单", "兵种", "生命", "取消"]:
 		var move := _move()
 		var locked := _capture(move)
 		var request := locked.build_request(move, 7)
@@ -137,6 +143,7 @@ func _test_stale() -> void:
 			"点数": move.army.ap -= 1
 			"名单": move.army.roster.units[0].unit_id = "new_id"
 			"兵种": move.opponent.roster.units[0].unit_type_id = "elite"
+			"生命": move.opponent.health[move.opponent.roster.hero.hero_id] = 125.0
 			"取消": move.cancel()
 		_check(earlier.build_request(move, day) == null and not locked.can_start(move, day, request), "拒绝失效 " + change)
 		_check(not earlier.charged and not locked.charged, "未开始不收开战费 " + change)

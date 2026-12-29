@@ -8,6 +8,7 @@ const CAMPAIGN_BATTLE := preload("res://strategy/scenes/strategy_battle.tscn")
 @export var enemy_start_cell := Vector2i(14, 10)
 @export var blocked_cells: Array[Vector2i] = []
 @export_range(0.06, 1.0, 0.01) var seconds_per_step := 0.18
+@export var enemy_ai_enabled := true
 
 @onready var world: Node2D = $World
 @onready var meadow: StrategyMeadow = $World/Meadow
@@ -29,6 +30,8 @@ var battle: StrategyBattleSession
 var checkpoint: StrategyBattleAdapter
 var pending_result: BattleResult
 var report_panel: StrategySettlementPanel
+var enemy_turn: StrategyEnemyAI
+var army_panel: StrategyHealthPanel
 var _return_frame := -1
 
 
@@ -78,6 +81,11 @@ func _resize() -> void:
 
 
 func _process(delta: float) -> void:
+	if enemy_turn != null:
+		_advance_enemy(delta)
+		return
+	if movement.army.disbanded:
+		return
 	if movement.revalidate():
 		_target_changed()
 	if movement.state == StrategyMovementSystem.State.MARCHING:
@@ -100,7 +108,7 @@ func _process(delta: float) -> void:
 
 
 func set_enemy(other: StrategyArmyData) -> bool:
-	if battle != null or report_panel != null or not movement.set_opponent(other):
+	if battle != null or report_panel != null or army_panel != null or enemy_turn != null or not movement.set_opponent(other):
 		return false
 	if prebattle != null:
 		_close_prebattle()
@@ -120,9 +128,12 @@ func _target_changed() -> void:
 func _on_contact(_order_data: StrategyEncounterSystem) -> void:
 	selected = true
 	# 到达信号在本帧镜头更新前发出。先对齐终点，安全点才会保留最后一格的镜头。
-	if camera.following:
+	if camera.following or movement.defending():
 		camera.focus_on(StrategyRoute.center(movement.army.cell))
-	hud.notify("接敌成功" if movement.army.ap >= StrategyEncounterSystem.BATTLE_COST else "已接敌 · 今日行动力不足以开战")
+	if movement.defending():
+		hud.notify("敌军来袭，我军防守不消耗行动力")
+	else:
+		hud.notify("接敌成功" if movement.army.ap >= StrategyEncounterSystem.BATTLE_COST else "已接敌 · 今日行动力不足以开战")
 	_show_prebattle()
 
 
@@ -229,7 +240,7 @@ func _settle_battle() -> void:
 		report_panel.open_failure(decision.error, decision.status == "write_failed")
 		return
 	if decision.status == "accepted":
-		selected = checkpoint.selected
+		selected = checkpoint.selected and not decision.movement.army.disbanded
 		_setup(decision.movement, checkpoint.center, checkpoint.zoom)
 		_refresh()
 	checkpoint = null
@@ -270,6 +281,26 @@ func _close_report() -> void:
 	_resume_map()
 
 
+func _show_army() -> void:
+	if movement.army.disbanded:
+		return
+	camera.dragging = false
+	process_mode = Node.PROCESS_MODE_DISABLED
+	hud.hide()
+	army_panel = StrategyHealthPanel.new()
+	army_panel.closed.connect(_close_army, CONNECT_ONE_SHOT)
+	add_child(army_panel)
+	army_panel.open(movement.army)
+
+
+func _close_army() -> void:
+	army_panel.hide()
+	army_panel.set_process_input(false)
+	army_panel.queue_free()
+	army_panel = null
+	_resume_map()
+
+
 func _restore_checkpoint() -> void:
 	if checkpoint.matches_map(movement, turns.day):
 		movement.cancel()
@@ -289,6 +320,8 @@ func _pick_cell(world: Vector2, ground_only: bool = false) -> Vector2i:
 
 
 func _sync_token() -> void:
+	token.visible = not movement.army.disbanded
+	token.set_process(token.visible)
 	token.position = StrategyRoute.center(movement.visual_cell())
 	var moving := movement.state == StrategyMovementSystem.State.MARCHING
 	var direction := Vector2(movement.route[0] - movement.army.cell) if moving else Vector2.ZERO
@@ -298,28 +331,34 @@ func _sync_token() -> void:
 	var side := 0
 	var model_scale := 1.0
 	if enemy != null:
-		enemy_token.position = StrategyRoute.center(enemy.cell)
+		enemy_token.position = StrategyRoute.center(enemy_turn.march.visual_cell() if enemy_turn != null else Vector2(enemy.cell))
 		var offset := enemy_token.position - token.position
 		# 骑手高于一格。纵向相邻或交错时，按两军脚点间距缩放模型，脚点不偏移。
-		model_scale = clampf(maxf(absf(offset.x) / 108.0, absf(offset.y) / 160.0), 0.375, 1.0)
-		if absf(offset.x) * camera.zoom.x < 185 and absf(offset.y) < 170:
+		if token.visible:
+			model_scale = clampf(maxf(absf(offset.x) / 108.0, absf(offset.y) / 160.0), 0.375, 1.0)
+		if token.visible and absf(offset.x) * camera.zoom.x < 185 and absf(offset.y) < 170:
 			side = 1 if offset.x >= 0 else -1
 		enemy_token.z_index = 1 if offset.y >= 0 else 0
 		token.z_index = 1 if offset.y < 0 else 0
 		enemy_token.scale = Vector2.ONE * model_scale
-		enemy_token.sync(false, false, Vector2.LEFT, camera.zoom.x * model_scale, side)
+		var advancing := enemy_turn != null and enemy_turn.march.state == StrategyMovementSystem.State.MARCHING
+		var facing := Vector2(enemy_turn.march.route[0] - enemy.cell) if advancing else Vector2.LEFT
+		enemy_token.sync(false, advancing, facing, camera.zoom.x * model_scale, side)
 	token.scale = Vector2.ONE * model_scale
 	token.sync(selected, moving, direction, camera.zoom.x * model_scale, -side)
 
 
 func _refresh() -> void:
 	_sync_token()
-	route.visible = selected
-	route.refresh()
+	route.visible = selected and enemy_turn == null and not movement.army.disbanded
+	if route.visible:
+		route.refresh()
 	hud.show_state(movement, turns.day, selected)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if enemy_turn != null:
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE: _command("cancel")
@@ -340,7 +379,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				camera.zoom_at(event.position, 1.18 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.18)
 				_sync_token()
 			MOUSE_BUTTON_LEFT:
-				if Engine.get_process_frames() == _return_frame or event.double_click:
+				if movement.army.disbanded or Engine.get_process_frames() == _return_frame or event.double_click:
 					return
 				if movement.state != StrategyMovementSystem.State.CONTACT:
 					if token.hit(world - token.position):
@@ -367,7 +406,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _order(target: Vector2i) -> void:
-	if checkpoint != null or report_panel != null or movement.state == StrategyMovementSystem.State.CONTACT:
+	if checkpoint != null or report_panel != null or army_panel != null or enemy_turn != null \
+			or movement.army.disbanded or movement.state == StrategyMovementSystem.State.CONTACT:
 		return
 	if movement.revalidate():
 		_target_changed()
@@ -403,7 +443,9 @@ func _order(target: Vector2i) -> void:
 
 
 func _command(action: String) -> void:
-	if battle != null or report_panel != null:
+	if battle != null or report_panel != null or army_panel != null or enemy_turn != null:
+		return
+	if movement.army.disbanded and action not in ["save", "load", "report", "menu"]:
 		return
 	if prebattle != null:
 		if action not in ["save", "cancel", "end_day"]:
@@ -414,7 +456,7 @@ func _command(action: String) -> void:
 			checkpoint = null
 			_target_changed()
 			return
-		if action == "end_day" and movement.army.ap >= StrategyEncounterSystem.BATTLE_COST:
+		if action == "end_day" and (movement.defending() or movement.army.ap >= StrategyEncounterSystem.BATTLE_COST):
 			return
 		if action == "cancel":
 			_close_prebattle()
@@ -446,14 +488,19 @@ func _command(action: String) -> void:
 			if prebattle != null:
 				_close_prebattle()
 				checkpoint = null
-			# 仅成功过日触发，读档和刷新界面不会重写周档。
-			if StrategyTurnSystem.starts_new_week(turns.day):
-				if saves.save_weekly(movement, turns.day, selected, camera.position, camera.zoom.x):
-					hud.notify("第 %d 日 · 已自动保存周档" % turns.day)
-				else:
-					hud.notify("周档保存失败 · " + saves.error)
+			if enemy_ai_enabled:
+				enemy_turn = StrategyEnemyAI.plan(movement)
+			if enemy_turn == null:
+				_finish_day_change("")
 			else:
-				hud.notify("第 %d 日 · 行动力已恢复" % turns.day)
+				camera.dragging = false
+				camera.set_process(false)
+				route.set_hover(StrategyGrid.NONE)
+				hud.show_hover(StrategyGrid.NONE)
+				_refresh()
+				hud.lock_for_enemy(enemy_turn.notice)
+				_advance_enemy(0.0)
+			return
 		"save":
 			if saves.save_game(movement, turns.day, selected, camera.position, camera.zoom.x):
 				hud.notify("已保存第 %d 日的进度" % turns.day)
@@ -470,9 +517,41 @@ func _command(action: String) -> void:
 		"report":
 			_show_report(true)
 			return
+		"army":
+			_show_army()
+			return
 		"menu":
 			get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 			return
+	_refresh()
+
+
+func _advance_enemy(delta: float) -> void:
+	if not enemy_turn.advance(movement, delta):
+		_sync_token()
+		return
+	var notice := enemy_turn.notice
+	enemy_turn = null
+	camera.set_process(true)
+	hud.unlock_after_enemy()
+	_finish_day_change(notice)
+
+
+## 周档记录回血、敌军行动及可能发生的被动防守；读档时不重跑任何一项。
+func _finish_day_change(notice: String) -> void:
+	var message := "第 %d 日 · " % turns.day
+	if StrategyTurnSystem.starts_new_week(turns.day):
+		if saves.save_weekly(movement, turns.day, selected, camera.position, camera.zoom.x):
+			message += "已自动保存周档"
+		else:
+			message += "周档保存失败 · " + saves.error
+	else:
+		message += "行动力已恢复"
+	if not notice.is_empty():
+		message += " · " + notice
+	hud.notify(message)
+	if prebattle != null:
+		prebattle.notice.text = message
 	_refresh()
 
 
@@ -497,7 +576,7 @@ func _on_save_chosen(slot: int) -> void:
 
 
 func load_game(slot: int = StrategySaveSystem.MANUAL) -> bool:
-	if checkpoint != null or report_panel != null:
+	if checkpoint != null or report_panel != null or army_panel != null or enemy_turn != null:
 		return false
 	var snapshot := saves.load_game(slot)
 	if snapshot.is_empty():

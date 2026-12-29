@@ -15,11 +15,35 @@ func _ready() -> void:
 		process_mode = Node.PROCESS_MODE_DISABLED
 		return
 	super._ready()
+	_restore_health()
 	ui.exit_button.text = "返回战略地图"
 	ui.exit_button.tooltip_text = "放弃本次部署，保留行军费用和原名单"
 	ui.set_phase("战役部署 · 开始战斗扣 %d 点行动力" % StrategyEncounterSystem.BATTLE_COST)
+	if current_request.metadata.get("attacker_id") == current_request.armies[1].army_id:
+		ui.set_phase("防守部署 · 敌军支付开战费")
 	# 原场景先将 AI 事件合入战果，再由战役封存独立副本。
 	combat_system.battle_finished.connect(_capture_result, CONNECT_ONE_SHOT)
+
+
+## 仅战役版 BattleScene 在部署与战果边界接触自己的单位。原场景仍负责生成、控制和伤害。
+func _restore_health() -> void:
+	if not _health_matches(false):
+		return
+	var values: Dictionary = current_request.metadata.campaign_health
+	for unit: BattleUnit in units:
+		unit.health = values[unit.data.unit_id]
+		unit.queue_redraw()
+
+
+func _health_matches(check_current: bool) -> bool:
+	var values: Variant = current_request.metadata.get("campaign_health")
+	if not values is Dictionary or values.size() != units.size():
+		return false
+	for unit: BattleUnit in units:
+		var hp: Variant = values.get(unit.data.unit_id)
+		if not StrategyArmyData.valid_hp(hp, unit.max_health) or (check_current and unit.health != hp):
+			return false
+	return true
 
 
 func enter_battle() -> void:
@@ -30,7 +54,8 @@ func enter_battle() -> void:
 
 func deployment_valid() -> bool:
 	return not _leaving and battle_active and deployment_mode and authorize_start.is_valid() \
-		and authorize_start.call(current_request) and deployment_controller.verify_roster(current_request, units).valid
+		and authorize_start.call(current_request) and deployment_controller.verify_roster(current_request, units).valid \
+		and _health_matches(true)
 
 
 func begin_battle() -> void:
@@ -49,6 +74,10 @@ func _capture_result(result: BattleResult) -> void:
 	if combat_finished and result == current_result and result.battle_id == current_request.battle_id \
 			and result.outcome in ["player_victory", "enemy_victory", "draw"]:
 		_finished = result.duplicate_data()
+		var health := {}
+		for unit: BattleUnit in units:
+			health[unit.data.unit_id] = unit.health
+		_finished.statistics["campaign_health"] = health
 		ui.begin_button.hide()
 		ui.exit_button.text = "查看战果"
 		ui.exit_button.tooltip_text = "核对双方人员并保存战后进度"
