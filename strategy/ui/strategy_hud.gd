@@ -1,0 +1,176 @@
+class_name StrategyHUD
+extends CanvasLayer
+
+signal command(action: String)
+
+const GOLD := Color("#ffdf8b")
+const PAPER := Color("#fff6dc")
+const INK := Color("#102520f7")
+
+var date: Label
+var location: Label
+var hover_label: Label
+var message: Label
+var hint: Label
+var personnel: Label
+var points: Label
+var gauge: ProgressBar
+var action_button: Button
+var cancel_button: Button
+var notice_timer: Timer
+
+
+func _ready() -> void:
+	var left := _panel(0, 20, 22, 54)
+	date = _label(left, 22, GOLD)
+	location = _label(left, 17, PAPER)
+	hover_label = _label(left, 16, Color("#bed5c2"))
+	var right := _panel(1, -20, 22, 54)
+	_button(right, "存档", "save", "保存到战略地图存档  F5")
+	_button(right, "读档", "load", "恢复上次存档  F9")
+	_button(right, "主菜单", "menu", "退出地图，未保存的进度会丢失")
+	var notice := _panel(0.5, 0, 28, 44)
+	message = _label(notice, 17, GOLD)
+	notice.get_parent().hide()
+	notice_timer = Timer.new()
+	notice_timer.one_shot = true
+	notice_timer.timeout.connect(notice.get_parent().hide)
+	add_child(notice_timer)
+	var options := _panel(0.5, 0, -172, 54)
+	hint = _label(options, 17, PAPER)
+	action_button = _button(options, "确认行军", "confirm", "再次右键同一格也可确认")
+	cancel_button = _button(options, "取消", "cancel", "放弃路线  Esc")
+	var row := _panel(0.5, 0, -105, 84)
+	_button(row, StrategyArmyData.DISPLAY_NAME, "focus", "选中并定位军团  空格")
+	personnel = _label(row, 19, PAPER)
+	var meter := VBoxContainer.new()
+	meter.alignment = BoxContainer.ALIGNMENT_CENTER
+	meter.custom_minimum_size.x = 184
+	row.add_child(meter)
+	points = _label(meter, 19, GOLD)
+	gauge = ProgressBar.new()
+	gauge.custom_minimum_size.y = 8
+	gauge.show_percentage = false
+	gauge.max_value = StrategyArmyData.DAILY_AP
+	gauge.add_theme_stylebox_override("background", _style(Color("#34483e"), Color.TRANSPARENT, 0))
+	gauge.add_theme_stylebox_override("fill", _style(GOLD, Color.TRANSPARENT, 0))
+	meter.add_child(gauge)
+	var end := _button(row, "结束一日", "end_day", "停在已到达格，次日恢复行动力")
+	end.custom_minimum_size = Vector2(142, 52)
+	end.add_theme_stylebox_override("normal", _style(Color("#d9b66c"), GOLD, 14))
+	end.add_theme_stylebox_override("hover", _style(Color("#ffdb86"), PAPER, 14))
+	end.add_theme_color_override("font_color", INK)
+	end.add_theme_color_override("font_hover_color", INK)
+
+
+func notify(text: String) -> void:
+	message.text = text
+	var panel := message.get_parent().get_parent() as Control
+	panel.show()
+	_center_panel.call_deferred(panel)
+	notice_timer.start(2.4)
+
+
+func show_hover(cell: Vector2i) -> void:
+	hover_label.visible = cell != StrategyMovementSystem.NO_CELL
+	hover_label.text = "指向 " + _coords(cell) if hover_label.visible else ""
+	location.get_parent().get_parent().reset_size()
+
+
+func _center_panel(panel: Control) -> void:
+	if not is_inside_tree():
+		return
+	panel.reset_size()
+	panel.position.x = (get_viewport().get_visible_rect().size.x - panel.size.x) * 0.5
+
+
+func show_state(march: StrategyMovementSystem, day: int, selected: bool) -> void:
+	var army := march.army
+	date.text = "第 %d 日" % day
+	location.text = "军团  %s" % _coords(army.cell)
+	personnel.text = "1 将  %d 兵" % army.roster.soldier_count()
+	points.text = "行动力     %d / %d" % [army.ap, army.DAILY_AP]
+	gauge.value = army.ap
+	var moving := march.state == StrategyMovementSystem.State.MARCHING
+	var plan := not march.route.is_empty() and selected
+	cancel_button.visible = plan
+	cancel_button.text = "停止行军" if moving else "取消"
+	action_button.visible = plan and not moving and army.ap > 0
+	action_button.text = "确认行军" if march.state == StrategyMovementSystem.State.PREVIEW else "继续行军"
+	if not selected:
+		hint.text = "左键选中军团，或按空格定位"
+	elif not plan:
+		hint.text = "右键预览路线     中键拖动     滚轮缩放     空格定位" if army.ap > 0 else "今日行动力已用尽，结束一日后可继续行军"
+	else:
+		var prefix := "行动力已用尽" if army.ap == 0 else ("行军中" if moving else "路线")
+		hint.text = "%s    目标 %s    %s %d 点    今日止于 %s" % [prefix, _coords(march.destination()),
+			"还需" if moving else "消耗", march.cost(), _coords(march.today_end())]
+	_center_panel.call_deferred(hint.get_parent().get_parent())
+
+
+func _coords(cell: Vector2i) -> String:
+	return "(%d, %d)" % [cell.x, cell.y]
+
+
+func _panel(anchor: float, offset: float, y: float, height: float) -> HBoxContainer:
+	var box := PanelContainer.new()
+	add_child(box)
+	box.anchor_left = anchor
+	box.anchor_right = anchor
+	box.anchor_top = 1.0 if y < 0 else 0.0
+	box.anchor_bottom = box.anchor_top
+	box.offset_left = offset
+	box.offset_right = offset
+	box.offset_top = y
+	box.offset_bottom = y + height
+	box.custom_minimum_size.y = height
+	box.grow_horizontal = Control.GROW_DIRECTION_BOTH if anchor == 0.5 else (Control.GROW_DIRECTION_BEGIN if anchor == 1 else Control.GROW_DIRECTION_END)
+	box.mouse_filter = Control.MOUSE_FILTER_STOP
+	box.mouse_force_pass_scroll_events = false
+	box.add_theme_stylebox_override("panel", _style(INK, Color("#b29a60"), 16))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 18)
+	box.add_child(row)
+	return row
+
+
+func _label(parent: Node, size: int, color: Color) -> Label:
+	var label := Label.new()
+	label.add_theme_font_size_override("font_size", size)
+	label.add_theme_color_override("font_color", color)
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	parent.add_child(label)
+	return label
+
+
+func _button(row: HBoxContainer, caption: String, action: String, tip: String) -> Button:
+	var button := Button.new()
+	button.text = caption
+	button.name = action
+	button.tooltip_text = tip
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_force_pass_scroll_events = false
+	button.custom_minimum_size.y = 38
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	button.add_theme_font_size_override("font_size", 18)
+	button.add_theme_color_override("font_color", GOLD)
+	button.add_theme_stylebox_override("normal", _style(Color("#233e33"), Color("#6e815d"), 13))
+	button.add_theme_stylebox_override("hover", _style(Color("#355645"), GOLD, 13))
+	button.add_theme_stylebox_override("pressed", _style(Color("#172a21"), GOLD, 13))
+	button.pressed.connect(command.emit.bind(action))
+	row.add_child(button)
+	return button
+
+
+func _style(bg: Color, border: Color, margin: int) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_corner_radius_all(6)
+	if margin > 0:
+		style.set_border_width_all(1)
+		style.content_margin_left = margin
+		style.content_margin_right = margin
+		style.content_margin_top = 7
+		style.content_margin_bottom = 7
+	return style
