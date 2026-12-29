@@ -104,17 +104,19 @@ func is_selectable() -> bool:
 	return controllable and is_alive()
 
 func ensure_collision_radius() -> void:
+	collision_radius = _effective_collision_radius()
+
+func _effective_collision_radius() -> float:
 	if fallen or scattered or routed:
-		collision_radius = 0.0
-		return
-	collision_radius = maxf(maxf(collision_radius, base_collision_radius), 0.45)
+		return 0.0
+	return maxf(maxf(collision_radius, base_collision_radius), 0.45)
 
 func selection_radius() -> float:
 	if not is_alive():
 		return 0.0
-	ensure_collision_radius()
+	# A hit test must never change the simulation, even for a routed unit.
 	var visual_radius := 0.85 if data != null and data.is_hero else 0.62
-	return maxf(visual_radius, collision_radius * 1.35)
+	return maxf(visual_radius, _effective_collision_radius() * 1.35)
 
 func apply_damage(amount: float, now: float = 0.0) -> float:
 	if not is_combat_capable() or amount <= 0.0:

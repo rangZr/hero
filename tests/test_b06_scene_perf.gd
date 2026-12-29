@@ -19,6 +19,9 @@ func _run_scene_test() -> void:
 	_assert(scene.unit_batch_renderer.player_multimesh.visible_instance_count == 150, "batch renderer should draw every player soldier")
 	_assert(scene.unit_batch_renderer.enemy_multimesh.visible_instance_count == 150, "batch renderer should draw every enemy soldier")
 	_assert(scene.unit_batch_renderer.hero_multimesh.visible_instance_count == 2, "batch renderer should draw both heroes")
+	var inspected: BattleUnit = scene.unit_container.get_node("perf_enemy_001")
+	scene._select_point(scene.battle_world.get_global_transform_with_canvas() * inspected.position, false)
+	_assert(scene.get_inspected_enemy_snapshot().get("unit_id") == inspected.data.unit_id, "inspection should pick one soldier in a dense rank")
 	scene.begin_battle()
 	_assert(not scene.deployment_mode, "performance scene should leave deployment mode")
 	# Warm up scene setup and deferred collision scheduling.
@@ -29,6 +32,7 @@ func _run_scene_test() -> void:
 		await process_frame
 	var elapsed_ms := float(Time.get_ticks_usec() - start_usec) / 1000.0
 	var average_ms := elapsed_ms / 60.0
+	_assert(scene.ui.enemy_panel.visible and scene.get_selected_count() == 0, "inspection must remain separate from control during a large battle")
 	var routed_unit: BattleUnit = scene.units[0]
 	routed_unit.set_morale(10.0)
 	_assert(scene.unit_batch_renderer.routed_multimesh.visible_instance_count == 1, "routed unit should use the gray batch model")

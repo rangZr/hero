@@ -35,9 +35,13 @@ var camera_controller: BattleCameraController
 var ui: BattleUI
 var units: Array = []
 var selected_units: Array = []
+# Inspection never adds a unit to the player's orders or control groups.
+var _inspected_enemy: BattleUnit = null
+var _enemy_factions: Dictionary = {}
 var control_groups: Dictionary = {}
 var command_mode: String = "battle"
 var input_dragging: bool = false
+var _pressed_unit: BattleUnit = null
 var drag_start_screen: Vector2 = Vector2.ZERO
 var drag_current_screen: Vector2 = Vector2.ZERO
 var last_ui_refresh: float = 0.0
@@ -75,6 +79,7 @@ func _ready() -> void:
 	ui.reset_deployment_requested.connect(reset_deployment)
 	ui.spell_requested.connect(_on_spell_requested)
 	ui.spell_cancel_requested.connect(_cancel_spell_targeting)
+	ui.enemy_inspection_closed.connect(clear_enemy_inspection)
 	deployment_controller = BattleDeploymentScript.new()
 	enter_battle()
 
@@ -132,6 +137,7 @@ func _create_scene_nodes() -> void:
 	combat_system.attach_spell_system(spell_system)
 
 func enter_battle() -> void:
+	clear_enemy_inspection()
 	current_request = request_override.duplicate_data(request_override.battle_id) if request_override != null else provider.new_battle_request()
 	var validation := current_request.validate()
 	if not validation.valid:
@@ -215,6 +221,7 @@ func _on_battle_finished(result: BattleResult) -> void:
 		result.statistics["ai_event_count"] = ai_system.events.size()
 	current_result = result
 	combat_finished = true
+	clear_enemy_inspection()
 	deployment_mode = false
 	ai_system.stop()
 	_cancel_spell_targeting()
@@ -227,6 +234,13 @@ func _on_battle_finished(result: BattleResult) -> void:
 	ui.show_battle_result(result)
 
 func _clear_battle_units() -> void:
+	clear_enemy_inspection()
+	_enemy_factions.clear()
+	_pressed_unit = null
+	input_dragging = false
+	ui.set_drag_rect(Vector2.ZERO, Vector2.ZERO, false)
+	last_click_unit = null
+	last_click_time = -1.0
 	if unit_batch_renderer != null:
 		unit_batch_renderer.clear_units()
 	for child in unit_container.get_children():
@@ -236,6 +250,8 @@ func _clear_battle_units() -> void:
 func _spawn_request_units() -> void:
 	var side_counts: Dictionary = {}
 	for army in current_request.armies:
+		if army.control_mode == "enemy_ai":
+			_enemy_factions[army.faction_id] = true
 		side_counts[army.faction_id] = int(side_counts.get(army.faction_id, 0)) + 1
 	var side_slots: Dictionary = {}
 	for army_index in range(current_request.armies.size()):
@@ -330,6 +346,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_ESCAPE:
 			if active_spell_targeting != "":
 				_cancel_spell_targeting()
+			elif is_instance_valid(_inspected_enemy):
+				clear_enemy_inspection()
 			else:
 				clear_selection()
 			return
@@ -360,6 +378,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
 				input_dragging = true
+				# Remember a moving target on press, but wait for release to
+				# distinguish a click from a selection box.
+				_pressed_unit = _pick_unit(_screen_to_world(event.position), not combat_finished)
 				drag_start_screen = event.position
 				drag_current_screen = event.position
 				ui.set_drag_rect(drag_start_screen, drag_current_screen, false)
@@ -375,19 +396,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					last_click_time = -1.0
 					_select_box(drag_start_screen, drag_current_screen, event.shift_pressed)
 				else:
-					var picked := _pick_unit(_screen_to_world(drag_current_screen))
-					var now := Time.get_ticks_msec() / 1000.0
-					var is_double_click: bool = event.double_click
-					if picked != null and picked == last_click_unit and now - last_click_time <= DOUBLE_CLICK_WINDOW:
-						is_double_click = true
-					if is_double_click and picked != null:
-						_select_same_type_visible(picked, event.shift_pressed)
-						last_click_unit = null
-						last_click_time = -1.0
-					else:
-						_select_point(drag_current_screen, event.shift_pressed)
-						last_click_unit = picked
-						last_click_time = now if picked != null else -1.0
+					_select_point(drag_current_screen, event.shift_pressed, event.double_click)
+				_pressed_unit = null
 			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			if event.pressed:
@@ -406,17 +416,27 @@ func _unhandled_input(event: InputEvent) -> void:
 			drag_current_screen = event.position
 			ui.set_drag_rect(drag_start_screen, drag_current_screen, input_dragging)
 
-func _select_point(screen_position: Vector2, additive: bool) -> void:
-	var world_position := _screen_to_world(screen_position)
-	var picked: BattleUnit = _pick_unit(world_position)
-	if picked == null:
-		if not additive:
+func _select_point(screen_position: Vector2, additive: bool, double_click: bool = false) -> void:
+	# Resolve one nearest hit for both sides, including when melee ranks meet.
+	var picked := _pressed_unit if is_instance_valid(_pressed_unit) else _pick_unit(_screen_to_world(screen_position), not combat_finished)
+	if picked != null and not picked.is_alive():
+		return
+	if picked == null or not picked.is_selectable():
+		last_click_unit = null
+		last_click_time = -1.0
+		if picked != null and not combat_finished:
+			_inspect_enemy(picked)
+		elif not additive:
 			clear_selection()
 		return
-	if not picked.is_selectable():
-		if not additive:
-			clear_selection()
+	var now := Time.get_ticks_msec() / 1000.0
+	if double_click or (picked == last_click_unit and now - last_click_time <= DOUBLE_CLICK_WINDOW):
+		last_click_unit = null
+		last_click_time = -1.0
+		_select_same_type_visible(picked, additive)
 		return
+	last_click_unit = picked
+	last_click_time = now
 	if additive:
 		if picked in selected_units:
 			selected_units.erase(picked)
@@ -444,18 +464,72 @@ func _select_box(start_screen: Vector2, end_screen: Vector2, additive: bool) -> 
 				selected_units.append(unit)
 	_apply_selection_visuals()
 
-func _pick_unit(world_position: Vector2) -> BattleUnit:
+func _pick_unit(world_position: Vector2, include_enemies: bool = false) -> BattleUnit:
 	var best: BattleUnit = null
-	var best_distance := INF
-	for unit in units:
-		if not unit.is_selectable():
+	var best_distance_squared := INF
+	for unit: BattleUnit in units:
+		if not unit.is_alive():
 			continue
-		var radius: float = unit.selection_radius()
-		var distance: float = unit.position.distance_to(world_position)
-		if distance <= radius and distance < best_distance:
+		if not unit.controllable and not (include_enemies and _enemy_factions.has(unit.data.faction_id)):
+			continue
+		var distance_squared := unit.position.distance_squared_to(world_position)
+		if distance_squared >= best_distance_squared:
+			continue
+		var radius := unit.selection_radius()
+		if distance_squared <= radius * radius:
 			best = unit
-			best_distance = distance
+			best_distance_squared = distance_squared
 	return best
+
+func _inspect_enemy(unit: BattleUnit) -> void:
+	if _inspected_enemy != unit:
+		clear_enemy_inspection()
+		_inspected_enemy = unit
+		unit.state_changed.connect(_on_inspected_enemy_changed)
+	_on_inspected_enemy_changed(unit)
+
+func clear_enemy_inspection() -> void:
+	if is_instance_valid(_inspected_enemy):
+		_inspected_enemy.state_changed.disconnect(_on_inspected_enemy_changed)
+	_inspected_enemy = null
+	if ui != null:
+		ui.hide_enemy_inspection()
+
+func _on_inspected_enemy_changed(unit: BattleUnit) -> void:
+	if not unit.is_alive():
+		clear_enemy_inspection()
+		return
+	_update_enemy_marker()
+	ui.refresh_enemy_inspection()
+
+func _update_enemy_marker() -> void:
+	var transform_to_screen := battle_world.get_global_transform_with_canvas()
+	var unit := _inspected_enemy
+	var radius := maxf(4.5, transform_to_screen.x.length() * (0.54 if unit.data.is_hero else 0.45))
+	ui.overlay.set_enemy_marker(transform_to_screen * unit.position, radius, unit.health / unit.max_health, unit.morale / 100.0)
+
+func get_inspected_enemy_snapshot() -> Dictionary:
+	var unit := _inspected_enemy
+	if not is_instance_valid(unit) or not unit.is_alive():
+		return {}
+	var data := unit.data
+	var title := data.display_name
+	if title.is_empty() or title == data.unit_id:
+		title = str(BattleUnitData.KNOWN_UNIT_TYPES.get(data.unit_type_id, {}).get("display_name", data.role_name()))
+	return {
+		"unit_id": data.unit_id,
+		"display_name": title,
+		"role": data.role_name(),
+		"health": unit.health,
+		"max_health": unit.max_health,
+		"morale": unit.morale,
+		"state": _unit_state_label(unit),
+		"surrounded": bool(combat_system.surrounded_state.get(data.unit_id, false)),
+		"attack_damage": unit.attack_damage,
+		"attack_range": unit.attack_range,
+		"attack_interval": unit.attack_interval,
+		"is_ranged": unit.is_ranged,
+	}
 
 func _pick_attack_target(world_position: Vector2) -> BattleUnit:
 	var best: BattleUnit = null
@@ -969,6 +1043,7 @@ func clear_selection() -> void:
 	_apply_selection_visuals()
 
 func _apply_selection_visuals() -> void:
+	clear_enemy_inspection()
 	_prune_selected_units()
 	for unit in units:
 		unit.selected = unit in selected_units
@@ -1049,6 +1124,17 @@ func get_selected_breakdown() -> String:
 			soldiers += 1
 	return "%d 名士兵 · %d 名英雄" % [soldiers, heroes]
 
+func _unit_state_label(unit: BattleUnit) -> String:
+	if unit.fallen:
+		return "倒地"
+	if unit.scattered:
+		return "溃散"
+	if unit.routed:
+		return "溃逃"
+	if unit.regrouping:
+		return "重组中"
+	return "动摇" if unit.morale_state == "wavering" else "稳定"
+
 func get_selected_combat_summary() -> String:
 	if selected_units.is_empty():
 		return ""
@@ -1060,7 +1146,7 @@ func get_selected_combat_summary() -> String:
 		health_total += unit.health
 		max_health_total += unit.max_health
 		morale_total += unit.morale
-		var state := "倒地" if unit.fallen else "溃散" if unit.scattered else "溃逃" if unit.routed else "重组" if unit.regrouping else "动摇" if unit.morale_state == "wavering" else "稳定"
+		var state := _unit_state_label(unit)
 		state_counts[state] = int(state_counts.get(state, 0)) + 1
 	var state_parts: Array[String] = []
 	for state in state_counts.keys():
@@ -1076,6 +1162,8 @@ func _process(delta: float) -> void:
 	if not deployment_mode and not combat_finished:
 		ai_system.tick(delta)
 		combat_system.tick(delta)
+	if is_instance_valid(_inspected_enemy):
+		_update_enemy_marker()
 	# Unit movement runs on the unit nodes. Defer the lightweight separation pass
 	# until after their frame movement so units cannot visually stack while they
 	# converge on attack or movement targets.

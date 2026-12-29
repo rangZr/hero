@@ -13,6 +13,7 @@ signal undo_deployment_requested
 signal reset_deployment_requested
 signal spell_requested(spell_id: String)
 signal spell_cancel_requested
+signal enemy_inspection_closed
 
 var battle_scene: Node
 var root_control: Control
@@ -23,6 +24,14 @@ var army_label: Label
 var selection_label: Label
 var hint_label: Label
 var validation_label: Label
+var enemy_panel: PanelContainer
+var enemy_name_label: Label
+var enemy_state_label: Label
+var enemy_health_label: Label
+var enemy_morale_label: Label
+var enemy_health_bar: ProgressBar
+var enemy_morale_bar: ProgressBar
+var enemy_stats_label: Label
 var minimap: BattleMinimap
 var minimap_panel: PanelContainer
 var exit_button: Button
@@ -123,14 +132,16 @@ func _build_hud() -> void:
 	battle_id_label = _label("", 14, Color("#b7c2b2"))
 	title_row.add_child(battle_id_label)
 
+	var left_column := VBoxContainer.new()
+	left_column.position = Vector2(18, 72)
+	left_column.size.x = 302
+	left_column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_column.add_theme_constant_override("separation", 10)
+	root_control.add_child(left_column)
 	var left_panel := PanelContainer.new()
-	left_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	left_panel.offset_left = 18
-	left_panel.offset_top = 72
-	left_panel.offset_right = 320
-	left_panel.offset_bottom = 270
+	left_panel.custom_minimum_size.y = 198
 	left_panel.add_theme_stylebox_override("panel", _style(Color(0.08, 0.13, 0.10, 0.92), Color("#70866a")))
-	root_control.add_child(left_panel)
+	left_column.add_child(left_panel)
 	var left_box := VBoxContainer.new()
 	left_box.add_theme_constant_override("separation", 6)
 	left_panel.add_child(left_box)
@@ -145,9 +156,10 @@ func _build_hud() -> void:
 	# Keep the legacy summary label parented even while hidden.  Leaving this
 	# dynamically created Label unattached produced one orphan on every exit.
 	left_box.add_child(selection_label)
-	hint_label = _label("左键点选/拖框 · 双击同类型全选 · Shift 加减选 · 右键地面移动/右键敌人攻击 · 中键拖视野 · 滚轮缩放", 13, Color("#afbdad"))
+	hint_label = _label("左键选兵或查看敌军 · 拖框多选 · 双击选同类 · Shift 加减选 · 右键移动或攻击 · 中键拖视野 · 滚轮缩放", 13, Color("#afbdad"))
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left_box.add_child(hint_label)
+	_build_enemy_panel(left_column)
 
 	minimap_panel = PanelContainer.new()
 	minimap_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -319,6 +331,94 @@ func _build_hud() -> void:
 	launch_box.add_child(main_menu)
 	launch_panel.visible = false
 
+func _build_enemy_panel(parent: Control) -> void:
+	enemy_panel = PanelContainer.new()
+	enemy_panel.name = "EnemyInspection"
+	enemy_panel.add_theme_stylebox_override("panel", _style(Color("#1e2420f7"), Color("#bb7061")))
+	enemy_panel.hide()
+	parent.add_child(enemy_panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	enemy_panel.add_child(box)
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	box.add_child(header)
+	header.add_child(_label("敌军", 15, Color("#ff9f90")))
+	enemy_name_label = _label("", 17, Color("#f3e5bf"))
+	enemy_name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	enemy_name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	header.add_child(enemy_name_label)
+	enemy_state_label = _label("", 14)
+	header.add_child(enemy_state_label)
+	var close := Button.new()
+	close.name = "CloseInspection"
+	close.text = "×"
+	close.flat = true
+	close.custom_minimum_size = Vector2(24, 24)
+	close.focus_mode = Control.FOCUS_NONE
+	close.tooltip_text = "关闭敌军详情（Esc）"
+	close.pressed.connect(func(): enemy_inspection_closed.emit())
+	header.add_child(close)
+	enemy_health_label = _label("", 14)
+	enemy_health_bar = _add_enemy_meter(box, "生命", enemy_health_label, Color("#85cd8a"))
+	enemy_morale_label = _label("", 14)
+	enemy_morale_bar = _add_enemy_meter(box, "士气", enemy_morale_label, Color("#e9c568"))
+	enemy_stats_label = _label("", 13, Color("#c1ccbe"))
+	box.add_child(enemy_stats_label)
+
+func _add_enemy_meter(box: VBoxContainer, title: String, value: Label, color: Color) -> ProgressBar:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	box.add_child(row)
+	row.add_child(_label(title, 14, color))
+	var bar := ProgressBar.new()
+	bar.show_percentage = false
+	bar.step = 0.0
+	bar.custom_minimum_size.y = 8
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	for part in ["background", "fill"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = color if part == "fill" else Color("#0e1512")
+		style.set_corner_radius_all(4)
+		bar.add_theme_stylebox_override(part, style)
+	row.add_child(bar)
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	value.custom_minimum_size.x = 88
+	row.add_child(value)
+	return bar
+
+func hide_enemy_inspection() -> void:
+	enemy_panel.hide()
+	overlay.set_enemy_marker(Vector2.INF)
+
+func refresh_enemy_inspection() -> void:
+	var info: Dictionary = battle_scene.get_inspected_enemy_snapshot()
+	if info.is_empty():
+		hide_enemy_inspection()
+		return
+	enemy_name_label.text = info.display_name if info.display_name == info.role else "%s · %s" % [info.display_name, info.role]
+	enemy_name_label.tooltip_text = enemy_name_label.text
+	enemy_state_label.text = ("被围 · " if info.surrounded else "") + str(info.state)
+	var state_color := Color("#b7d892") if info.state == "稳定" else Color("#f0c270")
+	if info.surrounded or info.state == "溃逃":
+		state_color = Color("#ff9f90")
+	enemy_state_label.add_theme_color_override("font_color", state_color)
+	enemy_health_bar.max_value = info.max_health
+	enemy_health_bar.value = info.health
+	enemy_morale_bar.value = info.morale
+	enemy_health_label.text = "%s / %s" % [_stat_text(info.health), _stat_text(info.max_health)]
+	enemy_morale_label.text = "%s / 100" % _stat_text(info.morale)
+	enemy_stats_label.text = "伤害 %s  ·  %s %s 米  ·  间隔 %s 秒" % [
+		_stat_text(info.attack_damage), "射程" if info.is_ranged else "近战距离",
+		_stat_text(info.attack_range), _stat_text(info.attack_interval)]
+	enemy_panel.show()
+
+func _stat_text(value: float) -> String:
+	if value > 0.0 and value < 0.05:
+		return "<0.1"
+	return String.num(value, 1).trim_suffix(".0")
+
 func refresh() -> void:
 	if battle_scene == null or battle_scene.current_request == null:
 		return
@@ -329,6 +429,8 @@ func refresh() -> void:
 		var faction_id := str(report.get("faction_id", ""))
 		lines.append("%s  %d 兵 + 1 将\n领导力 %d / %d 点" % ["我军" if faction_id == "player" else "敌军", report.soldiers, report.used, report.capacity])
 	army_label.text = "\n".join(lines)
+	if enemy_panel.visible:
+		refresh_enemy_inspection()
 	var selected_count: int = battle_scene.get_selected_count()
 	selection_label.text = "选中 %d 人" % selected_count
 	if selected_count > 0:
